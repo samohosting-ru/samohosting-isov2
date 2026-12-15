@@ -936,21 +936,20 @@ def run_addon(app: str, ctid: int, ref: str, log_path: Path,
     proxy_env(env)
     if PROXY_ENV_URL:
         configure_docker_proxy(ctid, restart=True)
-    try:
-        with log_path.open("a", encoding="utf-8") as log:
-            log.write(f"\n# {now()} addon {url}\n")
-            log.flush()
-            try:
-                result = subprocess.run(
-                    ["pct", "exec", str(ctid), "--", "bash", "-c",
-                     f'for i in 1 2 3 4; do curl -fsSL --retry 2 --max-time 30 {url} '
-                     f'-o /tmp/addon.sh && break; sleep 3; done; bash /tmp/addon.sh'],
-                    input="y\ny\n", text=True, stdout=log, stderr=subprocess.STDOUT,
-                    timeout=INSTALL_TIMEOUT, env=env,
-                )
-            except subprocess.TimeoutExpired:
-                log.write("\n# таймаут установки addon\n")
-                return False, "таймаут установки addon"
+    with log_path.open("a", encoding="utf-8") as log:
+        log.write(f"\n# {now()} addon {url}\n")
+        log.flush()
+        try:
+            result = subprocess.run(
+                ["pct", "exec", str(ctid), "--", "bash", "-c",
+                 f'for i in 1 2 3 4; do curl -fsSL --retry 2 --max-time 30 {url} '
+                 f'-o /tmp/addon.sh && break; sleep 3; done; bash /tmp/addon.sh'],
+                input="y\ny\n", text=True, stdout=log, stderr=subprocess.STDOUT,
+                timeout=INSTALL_TIMEOUT, env=env,
+            )
+        except subprocess.TimeoutExpired:
+            log.write("\n# таймаут установки addon\n")
+            return False, "таймаут установки addon"
     if result.returncode != 0:
         if env.get("HTTP_PROXY"):
             cleanup_proxy_in_container(ctid)
