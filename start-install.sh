@@ -37,7 +37,7 @@ fetch() { # url dest
 
 install -d -m 755 "$DIR" "$CFG" "$STATE" "$STATE/logs" /usr/local/bin
 
-echo "== загрузка wizard с GitHub =="
+echo "== загрузка start-samohosting auto-installer =="
 fetch "$REPO_RAW/dist/wizard-tui.py"        "$DIR/wizard-tui.py"
 fetch "$REPO_RAW/dist/install-engine.py"    "$DIR/install.py"
 fetch "$REPO_RAW/dist/run-wizard.sh"        "$DIR/run-wizard.sh"
