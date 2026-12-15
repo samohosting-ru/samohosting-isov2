@@ -94,7 +94,9 @@ ssh root@<ip> 'rm -f /root/selfhost-firstboot.done && bash /opt/samohosting_inst
 `[catalog] presets_url`). Хук пишет их в `/etc/samohosting_installer/*.url`, а
 `run-wizard.sh` при каждом старте сервиса и `wizard-tui.py` перед установкой движка
 забирают свежие файлы по этим URL с проверкой синтаксиса/JSON и fallback на встроенные
-копии. Журнал — `/var/log/samohosting_installer-update.log`.
+копии. Обновление движка перед установкой идёт в отдельном процессе
+(`wizard-tui.py --refresh-and-launch`), чтобы TUI сразу переключался на экран прогресса
+и не блокировался на таймаутах сети. Журнал — `/var/log/samohosting_installer-update.log`.
 
 Публикация файлов в GitHub-репозиторий:
 

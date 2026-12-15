@@ -8,6 +8,7 @@ import os
 import queue
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import tomllib
@@ -36,6 +37,7 @@ FEATURED_ID = "samohosting-home"
 PRESETS: list = []
 PRESETS_STATUS = "загрузка..."
 CATALOG_TOTAL = 0
+_PENDING_LAUNCH_PID = 0
 
 
 def presets_url():
@@ -270,29 +272,80 @@ def refresh_engine():
     return False
 
 
+def _launch_pending():
+    """Идёт ли уже отдельный процесс подготовки/запуска установки."""
+    global _PENDING_LAUNCH_PID
+    pid = _PENDING_LAUNCH_PID
+    if not pid:
+        return False
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            cmdline = fh.read()
+    except OSError:
+        _PENDING_LAUNCH_PID = 0
+        return False
+    if b"--refresh-and-launch" in cmdline or b"install.py" in cmdline:
+        return True
+    _PENDING_LAUNCH_PID = 0
+    return False
+
+
 def launch_install(preset):
+    global _PENDING_LAUNCH_PID
+    if _launch_pending():
+        return False
     current = load_install_state() or {}
     if current.get("running") and engine_alive(current):
         return False
     apps = [app for app in (preset.get("apps") or []) if app]
     if not apps:
         return False
-    refresh_engine()  # свежий движок из GitHub; если недоступен — используем текущий
     # Старый/прерванный state не должен показываться на экране установки.
     try:
         os.remove(INSTALL_STATE_FILE)
     except OSError:
         pass
+    # Обновление движка с GitHub может занимать секунды (таймауты curl), поэтому
+    # делаем его в отдельном процессе: TUI сразу переключает экран на прогресс,
+    # не блокируется и не копит нажатия клавиш. После обновления helper делает
+    # os.execv и становится самим install.py (тот же PID).
     try:
-        subprocess.Popen(
-            ["/usr/bin/python3", INSTALL_SCRIPT, "--apps", ",".join(apps),
+        proc = subprocess.Popen(
+            ["/usr/bin/python3", os.path.abspath(__file__),
+             "--refresh-and-launch", "--apps", ",".join(apps),
              "--name", preset.get("name", "набор")],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
+        _PENDING_LAUNCH_PID = proc.pid
         return True
     except Exception:
         return False
+
+
+def refresh_and_launch(argv):
+    """Отдельный процесс: обновить движок и exec install.py."""
+    apps, name = "", "набор"
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--apps" and i + 1 < len(argv):
+            apps = argv[i + 1]
+            i += 2
+        elif argv[i] == "--name" and i + 1 < len(argv):
+            name = argv[i + 1]
+            i += 2
+        else:
+            i += 1
+    if not apps:
+        return 1
+    refresh_engine()  # свежий движок из GitHub; если недоступен — используем текущий
+    try:
+        os.remove(INSTALL_STATE_FILE)
+    except OSError:
+        pass
+    os.execv("/usr/bin/python3",
+             ["/usr/bin/python3", INSTALL_SCRIPT, "--apps", apps, "--name", name])
+    return 0
 
 
 def search_apps(catalog, query):
@@ -1375,6 +1428,8 @@ def main():
 
 if __name__ == "__main__":
     try:
+        if len(sys.argv) > 1 and sys.argv[1] == "--refresh-and-launch":
+            sys.exit(refresh_and_launch(sys.argv[2:]))
         main()
     except Exception:
         import traceback
