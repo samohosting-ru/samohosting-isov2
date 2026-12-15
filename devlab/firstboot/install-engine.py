@@ -758,6 +758,27 @@ def inject_proxy_into_container(ctid: int, proxy: str, stop: threading.Event) ->
         stop.wait(5)
 
 
+def docker_restart_wait(ctid: int) -> None:
+    """Перезапускает docker в контейнере (если активен) и ждёт готовности."""
+    try:
+        subprocess.run(
+            ["pct", "exec", str(ctid), "--", "sh", "-c",
+             "systemctl is-active -q docker || exit 0; "
+             "systemctl restart docker >/dev/null 2>&1 || true"],
+            capture_output=True, timeout=90,
+        )
+        for _ in range(30):
+            probe = subprocess.run(
+                ["pct", "exec", str(ctid), "--", "docker", "info"],
+                capture_output=True, timeout=15,
+            )
+            if probe.returncode == 0:
+                return
+            time.sleep(1)
+    except Exception:
+        pass
+
+
 def configure_docker_proxy(ctid: int, restart: bool = True) -> None:
     """Прописывает HTTP-прокси в Docker daemon контейнера (если Docker есть).
 
@@ -779,12 +800,15 @@ def configure_docker_proxy(ctid: int, restart: bool = True) -> None:
             data = {}
         if not isinstance(data, dict):
             data = {}
+        before = dict(data)
         data.setdefault("log-driver", "journald")
         data["proxies"] = {
             "http-proxy": proxy,
             "https-proxy": proxy,
             "no-proxy": NO_PROXY_HOSTS,
         }
+        if data == before:
+            return
         content = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
         subprocess.run(
             ["pct", "exec", str(ctid), "--", "sh", "-c",
@@ -792,12 +816,7 @@ def configure_docker_proxy(ctid: int, restart: bool = True) -> None:
             input=content, text=True, capture_output=True, timeout=15,
         )
         if restart:
-            subprocess.run(
-                ["pct", "exec", str(ctid), "--", "sh", "-c",
-                 "systemctl is-active -q docker && "
-                 "systemctl restart docker >/dev/null 2>&1 || true"],
-                capture_output=True, timeout=90,
-            )
+            docker_restart_wait(ctid)
     except Exception:
         pass
 
@@ -835,12 +854,7 @@ def cleanup_proxy_in_container(ctid: int) -> None:
                      "cat > /etc/docker/daemon.json"],
                     input=content, text=True, capture_output=True, timeout=15,
                 )
-                subprocess.run(
-                    ["pct", "exec", str(ctid), "--", "sh", "-c",
-                     "systemctl is-active -q docker && "
-                     "systemctl restart docker >/dev/null 2>&1 || true"],
-                    capture_output=True, timeout=90,
-                )
+                docker_restart_wait(ctid)
     except Exception:
         pass
 
