@@ -201,8 +201,8 @@ catalog_url = "https://raw.githubusercontent.com/<org>/<repo>/<branch-or-sha>/ca
   `dist/` (`wizard-tui.py`, `install-engine.py`, `catalog.json`,
   `presets.toml`). Движок в dist уже отрендерен (подставлен JS мониторов Uptime Kuma).
   Эти четыре файла кладутся в корень выбранной ветки GitHub.
-- **Офлайн/недоступный GitHub**: launcher делает одну попытку с короткими таймаутами
-  (`--connect-timeout 3 --max-time 10`), затем TUI стартует на встроенных копиях.
+- **Офлайн/недоступный GitHub**: launcher качает три файла параллельно, делает до двух попыток с короткими таймаутами
+  (`--connect-timeout 3 --max-time 8`), затем TUI стартует на встроенных копиях.
   `catalog.json` и пресеты также лежат в хуке; установка не зависит от сети для старта UI.
 - **Локальная проверка URL**: журнал `/var/log/samohosting_installer-update.log` показывает
   `updated ... from ...` или `update failed: ...`; проверка выполняется заменой URL на
