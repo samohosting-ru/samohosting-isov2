@@ -753,15 +753,61 @@ def inject_proxy_into_container(ctid: int, proxy: str, stop: threading.Event) ->
                 capture_output=True,
             )
             if check.returncode == 0:
+                configure_docker_proxy(ctid, restart=False)
                 return
         stop.wait(5)
+
+
+def configure_docker_proxy(ctid: int, restart: bool = True) -> None:
+    """Прописывает HTTP-прокси в Docker daemon контейнера (если Docker есть).
+
+    Docker daemon не наследует http_proxy из окружения, поэтому compose pull
+    внутри LXC без этой настройки ходит напрямую в Docker Hub. Аккуратно
+    сливаем с существующим daemon.json (log-driver и т.п.).
+    """
+    proxy = PROXY_ENV_URL or start_proxy_bridge()
+    if not proxy:
+        return
+    try:
+        existing = subprocess.run(
+            ["pct", "exec", str(ctid), "--", "cat", "/etc/docker/daemon.json"],
+            capture_output=True, text=True, timeout=15,
+        ).stdout
+        try:
+            data = json.loads(existing) if existing.strip().startswith("{") else {}
+        except Exception:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        data.setdefault("log-driver", "journald")
+        data["proxies"] = {
+            "http-proxy": proxy,
+            "https-proxy": proxy,
+            "no-proxy": NO_PROXY_HOSTS,
+        }
+        content = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+        subprocess.run(
+            ["pct", "exec", str(ctid), "--", "sh", "-c",
+             "mkdir -p /etc/docker && cat > /etc/docker/daemon.json"],
+            input=content, text=True, capture_output=True, timeout=15,
+        )
+        if restart:
+            subprocess.run(
+                ["pct", "exec", str(ctid), "--", "sh", "-c",
+                 "systemctl is-active -q docker && "
+                 "systemctl restart docker >/dev/null 2>&1 || true"],
+                capture_output=True, timeout=90,
+            )
+    except Exception:
+        pass
 
 
 def cleanup_proxy_in_container(ctid: int) -> None:
     """Убирает прокси из LXC после установки: мост живёт только в движке.
 
     Кроме наших файлов чистим и те, что пишет бэкенд community-скриптов,
-    увидев HTTP_PROXY: profile.d, apt.conf и /etc/environment.
+    увидев HTTP_PROXY: profile.d, apt.conf и /etc/environment. В Docker
+    daemon.json убираем proxies, чтобы контейнеры не ходили в мёртвый мост.
     """
     pct_exec(ctid, "sh", "-c",
              "rm -f /etc/sudoers.d/90-selfhost-proxy "
@@ -772,6 +818,31 @@ def cleanup_proxy_in_container(ctid: int) -> None:
              "if [ -f /etc/environment ]; then "
              "sed -i -E '/^[[:space:]]*(http|https|ftp|all|no)_proxy=/Id' "
              "/etc/environment; fi", timeout=20)
+    # Убираем proxies из daemon.json (аккуратно через python3 в контейнере
+    # или на хосте, если python3 нет).
+    try:
+        raw = subprocess.run(
+            ["pct", "exec", str(ctid), "--", "cat", "/etc/docker/daemon.json"],
+            capture_output=True, text=True, timeout=15,
+        ).stdout
+        if raw.strip().startswith("{"):
+            data = json.loads(raw)
+            if isinstance(data, dict) and "proxies" in data:
+                data.pop("proxies", None)
+                content = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+                subprocess.run(
+                    ["pct", "exec", str(ctid), "--", "sh", "-c",
+                     "cat > /etc/docker/daemon.json"],
+                    input=content, text=True, capture_output=True, timeout=15,
+                )
+                subprocess.run(
+                    ["pct", "exec", str(ctid), "--", "sh", "-c",
+                     "systemctl is-active -q docker && "
+                     "systemctl restart docker >/dev/null 2>&1 || true"],
+                    capture_output=True, timeout=90,
+                )
+    except Exception:
+        pass
 
 
 def run_base_container(app: str, ctid: int, res: dict, ref: str,
@@ -797,20 +868,33 @@ def run_base_container(app: str, ctid: int, res: dict, ref: str,
         "TERM": "xterm",
     })
     proxy_env(env)
-    with log_path.open("w", encoding="utf-8") as log:
-        log.write(f"# {now()} {app} базовый LXC ctid={ctid}\n# {script}\n")
-        log.flush()
-        try:
-            result = subprocess.run(
-                ["bash", "-c",
-                 f'curl -fsSL {script} -o /tmp/selfhost-base-{app}.sh && '
-                 f'bash /tmp/selfhost-base-{app}.sh default'],
-                env=env, stdout=log, stderr=subprocess.STDOUT,
-                timeout=INSTALL_TIMEOUT,
-            )
-        except subprocess.TimeoutExpired:
-            log.write("\n# таймаут создания базового контейнера\n")
-            return False, "таймаут создания базового контейнера"
+    stop = threading.Event()
+    proxy = PROXY_ENV_URL or start_proxy_bridge()
+    injector = None
+    if proxy:
+        injector = threading.Thread(
+            target=inject_proxy_into_container, args=(ctid, proxy, stop),
+            daemon=True)
+        injector.start()
+    try:
+        with log_path.open("w", encoding="utf-8") as log:
+            log.write(f"# {now()} {app} базовый LXC ctid={ctid}\n# {script}\n")
+            log.flush()
+            try:
+                result = subprocess.run(
+                    ["bash", "-c",
+                     f'curl -fsSL {script} -o /tmp/selfhost-base-{app}.sh && '
+                     f'bash /tmp/selfhost-base-{app}.sh default'],
+                    env=env, stdout=log, stderr=subprocess.STDOUT,
+                    timeout=INSTALL_TIMEOUT,
+                )
+            except subprocess.TimeoutExpired:
+                log.write("\n# таймаут создания базового контейнера\n")
+                return False, "таймаут создания базового контейнера"
+    finally:
+        stop.set()
+        if injector:
+            injector.join(timeout=10)
     if result.returncode == 0 and pct_status(ctid) is not None:
         # Docker внутри LXC требует nesting (и keyctl для части образов).
         subprocess.run(["pct", "set", str(ctid), "--features", "nesting=1,keyctl=1"],
@@ -821,6 +905,8 @@ def run_base_container(app: str, ctid: int, res: dict, ref: str,
             if container_ip(ctid):
                 break
             time.sleep(2)
+        if proxy:
+            configure_docker_proxy(ctid, restart=True)
         cleanup_proxy_in_container(ctid)
         return True, f"базовый контейнер {ctid} создан"
     tail = log_path.read_text(errors="replace")[-4000:]
@@ -834,6 +920,8 @@ def run_addon(app: str, ctid: int, ref: str, log_path: Path,
         progress_cb(55, "установка Docker и addon")
     env = os.environ.copy()
     proxy_env(env)
+    if PROXY_ENV_URL:
+        configure_docker_proxy(ctid, restart=True)
     try:
         with log_path.open("a", encoding="utf-8") as log:
             log.write(f"\n# {now()} addon {url}\n")
