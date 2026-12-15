@@ -25,6 +25,7 @@ wizard на русском, каталог Community Helper Scripts, прове�
 |---|---|
 | `build.toml` | параметры сборки: имя, сеть, диск, пароль root, URL-ы wizard/каталога |
 | `catalog/` | генератор каталога, маппинг групп, пресеты, снапшот `snapshot/catalog.json` |
+| `dashboard-config/` | конфиги Dashy `conf.yml` и `conf2.yml`, `icons/` — иконки для дашборда |
 | `devlab/` | сборка ISO, firstboot-хук, движок `install-engine.py`, TUI `wizard-tui.py`, лаб-обвязка |
 | `dist/` | публикуемые артефакты для GitHub raw-URL (`build-dist.sh`) |
 | `docs/` | архитектура, установка, тестирование, сервисы и эксплуатация |

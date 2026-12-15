@@ -9,6 +9,8 @@
 ```
 /opt/samohosting-iso-v2/
 ├── build.toml              # единственный конфиг сборки: имя, сеть, presets_url, URL-ы wizard
+├── dashboard-config/       # шаблоны Dashy (conf.yml, conf2.yml) — источник для движка
+├── icons/smbfolder.png     # иконка SMB-папки для дашборда
 ├── catalog/
 │   ├── build.py            # discover → normalize → group → validate → snapshot
 │   ├── mapping/groups.yaml # тег → группа меню

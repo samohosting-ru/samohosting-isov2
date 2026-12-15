@@ -48,8 +48,8 @@ esac
 """
 DASHBOARD_CONF_URL = os.environ.get(
     "SELFHOST_DASHBOARD_CONF",
-    "https://raw.githubusercontent.com/samohosting-ru/samohosting-scripts/"
-    "ru_dev/dashboard-config/conf.yml",
+    "https://raw.githubusercontent.com/samohosting-ru/samohosting-isov2/"
+    "main/dashboard-config/conf.yml",
 )
 DASHBOARD_APPS = {"dashy", "homepage", "homarr"}
 APP_PORTS = {
@@ -1970,7 +1970,7 @@ def configure_dashy(dashy_ctid: int, containers: dict, host_ip: str,
             "title": "SMB Share (сеть)",
             "description": "сетевая папка smb_share: торренты и общие файлы",
             "icon": "https://raw.githubusercontent.com/samohosting-ru/"
-                    "samohosting-scripts/refs/heads/ru_dev/icons/smbfolder.png",
+                    "samohosting-isov2/main/icons/smbfolder.png",
             "url": smb_url,
             "target": "newtab",
         })

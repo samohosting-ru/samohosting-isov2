@@ -20,7 +20,7 @@ apps = [не-дашборды] + [дашборды]
 Шаблон скачивается из репозитория samohosting:
 
 ```
-https://raw.githubusercontent.com/samohosting-ru/samohosting-scripts/ru_dev/dashboard-config/conf.yml
+https://raw.githubusercontent.com/samohosting-ru/samohosting-isov2/main/dashboard-config/conf.yml
 ```
 
 URL переопределяется переменной `SELFHOST_DASHBOARD_CONF` (позже — параметром сборки).
