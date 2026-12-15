@@ -919,9 +919,9 @@ def run_base_container(app: str, ctid: int, res: dict, ref: str,
             if container_ip(ctid):
                 break
             time.sleep(2)
+        cleanup_proxy_in_container(ctid)
         if proxy:
             configure_docker_proxy(ctid, restart=True)
-        cleanup_proxy_in_container(ctid)
         return True, f"базовый контейнер {ctid} создан"
     tail = log_path.read_text(errors="replace")[-4000:]
     return False, "ошибка базового LXC: " + clean_error(tail)
@@ -951,18 +951,19 @@ def run_addon(app: str, ctid: int, ref: str, log_path: Path,
             except subprocess.TimeoutExpired:
                 log.write("\n# таймаут установки addon\n")
                 return False, "таймаут установки addon"
-    finally:
+    if result.returncode != 0:
         if env.get("HTTP_PROXY"):
             cleanup_proxy_in_container(ctid)
-    if result.returncode != 0:
         tail = log_path.read_text(errors="replace")[-4000:]
         return False, "ошибка addon: " + clean_error(tail)
 
-    ip = container_ip(ctid)
-    port = APP_PORTS.get(app)
-    if ip and port:
+    def wait_port(timeout_s: int = 60) -> str:
+        ip = container_ip(ctid)
+        port = APP_PORTS.get(app)
+        if not (ip and port):
+            return "000"
         code = "000"
-        for _ in range(30):
+        for _ in range(timeout_s // 2):
             probe = subprocess.run(
                 ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
                  "--max-time", "5", f"http://{ip}:{port}/"],
@@ -972,8 +973,19 @@ def run_addon(app: str, ctid: int, ref: str, log_path: Path,
             if code not in ("000", ""):
                 break
             time.sleep(2)
-        if code in ("", "000"):
-            return False, f"addon установлен, но порт {port} не отвечает"
+        return code
+
+    code = wait_port(60)
+    # Убираем прокси из контейнера после установки addon; перезапуск docker
+    # может кратковременно уронить сервис — поэтому проверяем порт ещё раз.
+    if env.get("HTTP_PROXY"):
+        cleanup_proxy_in_container(ctid)
+        if code not in ("", "000"):
+            code = wait_port(20)
+        else:
+            code = wait_port(30)
+    if code in ("", "000"):
+        return False, f"addon установлен, но порт {APP_PORTS.get(app)} не отвечает"
     if progress_cb:
         progress_cb(97, "проверка сервиса")
     return True, f"addon установлен в контейнер {ctid}"
