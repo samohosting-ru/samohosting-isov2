@@ -29,6 +29,23 @@ CATALOG_FILE = STATE_DIR / "catalog.json"
 RAW_BASE = "https://raw.githubusercontent.com/community-scripts/ProxmoxVE"
 CORE_URL = os.environ.get("SELFHOST_CORE_URL", "@CORE_URL@")
 DIAGNOSTICS_FILE = Path("/usr/local/community-scripts/diagnostics")
+HELPER_BIN_DIR = Path("/opt/samohosting_installer/bin")
+WHIPTAIL_STUB = r"""#!/bin/bash
+# Заглушка whiptail для неинтерактивной автоустановки Community Scripts.
+# Предупреждения/msgbox просто закрываем, на вопрос о диагностике отвечаем "нет",
+# остальные вопросы в unattended-режиме не должны появляться.
+printf '%s %s\n' "$(date -Is)" "$*" >>/var/lib/samohosting_installer/logs/whiptail.log 2>/dev/null || true
+case " $* " in
+  *" --msgbox "*|*" --infobox "*) exit 0 ;;
+  *" --yesno "*)
+    case "$*" in
+      *Diagnostics*|*diagnostics*) exit 1 ;;
+      *) exit 0 ;;
+    esac
+    ;;
+  *) exit 1 ;;
+esac
+"""
 DASHBOARD_CONF_URL = os.environ.get(
     "SELFHOST_DASHBOARD_CONF",
     "https://raw.githubusercontent.com/samohosting-ru/samohosting-scripts/"
@@ -647,6 +664,30 @@ def ensure_diagnostics_off() -> None:
         pass
 
 
+def ensure_noninteractive_tools() -> None:
+    """Ставит заглушку whiptail, чтобы helper-скрипты не ждали ввода в TUI.
+
+    community-scripts/core вызывает whiptail даже в mode=default (например,
+    предупреждение о свободном месте lvmthin). Возвращаем PATH с нашей
+    заглушкой в начало для всех helper-процессов.
+    """
+    try:
+        HELPER_BIN_DIR.mkdir(parents=True, exist_ok=True)
+        stub = HELPER_BIN_DIR / "whiptail"
+        if not stub.exists() or stub.read_text() != WHIPTAIL_STUB:
+            stub.write_text(WHIPTAIL_STUB, encoding="utf-8")
+            stub.chmod(0o755)
+    except OSError:
+        pass
+
+
+def helper_env() -> dict:
+    env = os.environ.copy()
+    path = env.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+    env["PATH"] = f"{HELPER_BIN_DIR}:{path}"
+    return env
+
+
 def upstream_ref() -> str:
     catalog = load_json(CATALOG_FILE, {})
     return (catalog.get("upstream") or {}).get("commit") or "main"
@@ -736,7 +777,7 @@ def cleanup_proxy_in_container(ctid: int) -> None:
 def run_base_container(app: str, ctid: int, res: dict, ref: str,
                        log_path: Path) -> tuple[bool, str]:
     script = f"{RAW_BASE}/{ref}/ct/docker.sh"
-    env = os.environ.copy()
+    env = helper_env()
     env.update({
         "var_ctid": str(ctid),
         "var_hostname": f"{app}-addon",
@@ -1214,7 +1255,7 @@ def install_samba(ctid: int, containers: dict, catalog: dict, ref: str,
 def run_install(app_id: str, ctid: int, res: dict, ref: str, log_path: Path,
                 progress_cb=None) -> tuple[bool, str]:
     script = f"{RAW_BASE}/{ref}/ct/{app_id}.sh"
-    env = os.environ.copy()
+    env = helper_env()
     env.update({
         "var_ctid": str(ctid),
         "var_hostname": app_id,
@@ -1843,6 +1884,7 @@ def main() -> int:
     apps += [app for app in requested if app in DASHBOARD_APPS]
 
     ensure_diagnostics_off()
+    ensure_noninteractive_tools()
     catalog = load_json(CATALOG_FILE, {})
     containers = load_json(CONTAINERS_FILE, {})
     for app, info in list(containers.items()):
