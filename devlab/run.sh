@@ -20,9 +20,24 @@ echo "== ждём завершения установки (power-off, до ${INS
 START_TS="$(date +%s)"
 SAW_RUNNING=0
 MID_SHOT=0
-for ((i = 0; i < INSTALL_TIMEOUT; i += 10)); do
+PICKER_CONFIRMS=0
+for ((i = 0; i < INSTALL_TIMEOUT; i += 5)); do
   st="$(qm status "$VMID" 2>/dev/null | awk '{print $2}' || echo missing)"
   [[ "$st" == running ]] && SAW_RUNNING=1
+  # На экране подтверждения/выбора диска автоматически нажимаем «Продолжить»
+  # (Enter). При одном диске достаточно одного Enter; при нескольких — второй
+  # Enter после фиксации диска по умолчанию.
+  if [[ "$st" == running ]] && (( i >= 20 && i % 10 == 0 && PICKER_CONFIRMS < 4 )); then
+    if python3 "$DEVLAB_DIR/detect-picker.py" "$VMID" 2>/dev/null; then
+      if (( PICKER_CONFIRMS == 0 )); then
+        bash "$DEVLAB_DIR/screenshot.sh" picker-screen >/dev/null 2>&1 || true
+      fi
+      echo "  [экран подтверждения диска] нажимаю Продолжить (Enter)"
+      qm sendkey "$VMID" ret >/dev/null 2>&1 || true
+      PICKER_CONFIRMS=$((PICKER_CONFIRMS + 1))
+      sleep 2
+    fi
+  fi
   if (( i == 90 && MID_SHOT == 0 )); then
     bash "$DEVLAB_DIR/screenshot.sh" install-progress >/dev/null 2>&1 || true
     MID_SHOT=1
@@ -30,7 +45,7 @@ for ((i = 0; i < INSTALL_TIMEOUT; i += 10)); do
   if (( SAW_RUNNING )) && [[ "$st" == stopped ]]; then
     break
   fi
-  sleep 10
+  sleep 5
 done
 
 INSTALL_SECONDS=$(( $(date +%s) - START_TS ))
