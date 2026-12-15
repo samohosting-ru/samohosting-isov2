@@ -429,8 +429,12 @@ def init_colors():
         return
     try:
         curses.start_color()
+        bg = curses.COLOR_BLACK
         try:
+            # Фон терминала по умолчанию: в Web Shell Proxmox ANSI-«чёрный» (40)
+            # отличается от фона терминала и даёт серые плашки под текстом.
             curses.use_default_colors()
+            bg = -1
         except curses.error:
             pass
         if curses.COLORS >= 16:
@@ -440,14 +444,14 @@ def init_colors():
         else:
             yellow, white, gray = curses.COLOR_YELLOW, curses.COLOR_WHITE, curses.COLOR_WHITE
             green, red = curses.COLOR_GREEN, curses.COLOR_RED
-        curses.init_pair(1, yellow, curses.COLOR_BLACK)
-        curses.init_pair(2, white, curses.COLOR_BLACK)
-        curses.init_pair(3, gray, curses.COLOR_BLACK)
+        curses.init_pair(1, yellow, bg)
+        curses.init_pair(2, white, bg)
+        curses.init_pair(3, gray, bg)
         curses.init_pair(4, curses.COLOR_BLACK, yellow)
-        curses.init_pair(5, green, curses.COLOR_BLACK)
-        curses.init_pair(6, red, curses.COLOR_BLACK)
+        curses.init_pair(5, green, bg)
+        curses.init_pair(6, red, bg)
         # Оранжевый на VGA недостижим: ближайший — обычный жёлтый (brown, 3).
-        curses.init_pair(7, curses.COLOR_YELLOW, curses.COLOR_BLACK)
+        curses.init_pair(7, curses.COLOR_YELLOW, bg)
     except curses.error:
         pass
 
