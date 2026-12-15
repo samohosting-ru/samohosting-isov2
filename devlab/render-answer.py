@@ -74,8 +74,12 @@ def main() -> int:
 
     if storage["filesystem"] not in {"ext4", "xfs", "zfs", "btrfs"}:
         raise SystemExit(f"неизвестная ФС: {storage['filesystem']}")
-    if not storage.get("disk"):
-        raise SystemExit("storage.disk обязателен на этом этапе (auto появится позже)")
+    disk = str(storage.get("disk", "")).strip()
+    if not disk:
+        raise SystemExit("storage.disk обязателен: имя диска (sda/nvme0n1) или 'auto'")
+    if storage["filesystem"] in {"ext4", "xfs"} and disk != "auto":
+        # Один диск для ext4/xfs; /dev/ в answer не пишется.
+        disk = disk.removeprefix("/dev/")
 
     mode = str(network.get("mode", "dhcp")).lower()
     if mode not in {"dhcp", "static"}:
@@ -120,7 +124,10 @@ def main() -> int:
         "",
         "[disk-setup]",
         f"filesystem = {toml_str(storage['filesystem'])}",
-        f"disk-list = [{toml_str(storage['disk'])}]",
+        *(
+            ['filter.DEVNAME = "/dev/[nsv]*"'] if disk == "auto"
+            else [f"disk-list = [{toml_str(disk)}]"]
+        ),
         "",
         "[first-boot]",
         'source = "from-iso"',

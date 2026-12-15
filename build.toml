@@ -16,7 +16,10 @@ root_ssh_keys = []              # для devlab ключ подставляет�
 
 [storage]
 filesystem = "ext4"
-disk       = "sda"              # virtio-scsi диск в лабораторной VM
+# "auto" — универсальный выбор: первый подходящий диск среди nvme*/sd*/vd*
+# (фильтр answer-файла filter.DEVNAME = "/dev/[nsv]*"); работает и для SATA SSD (sda),
+# и для NVMe (nvme0n1). Для явного выбора укажи имя: "sda", "nvme0n1", "vda".
+disk       = "auto"
 
 [network]
 # "dhcp" → source = "from-dhcp" (адрес/шлюз/DNS выдаёт DHCP-сервер сети).

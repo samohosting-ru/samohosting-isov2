@@ -108,8 +108,13 @@ STALE и конфликтом не считаются). Любой FAIL — вы
   фиксируется в `devlab/config.sh` (это не попадает в ISO) — по нему `devlab/find-lab-ip.py`
   находит выданный DHCP-адрес в ARP-таблице моста. Режим `static` в `render-answer.py`
   остаётся поддержанным (`cidr`, `gateway`, `dns`, `mac` + `filter.ID_NET_NAME_MAC`).
-- `disk-setup.filesystem = "ext4"`, `disk-list = ["sda"]` — virtio-scsi даёт ровно один
-  диск `sda`. ZFS отложен: внутри VM он медленный и добавляет переменных.
+- `disk-setup.filesystem = "ext4"`, выбор диска:
+  - при `[storage].disk = "auto"` пишется `filter.DEVNAME = "/dev/[nsv]*"` — для `ext4`
+    Proxmox берёт первый подходящий диск (порядок имён: `nvme*` → `sd*` → `vd*`);
+    так один ISO ставится и на SATA SSD (`sda`), и на NVMe (`nvme0n1`), и в VM (`sda`);
+  - при явном `disk = "sda"`/`"nvme0n1"` пишется `disk-list = ["sda"]` (ровно один диск,
+    для `ext4`/`xfs` больше одного нельзя). `disk-list` и `filter` вместе запрещены.
+  ZFS отложен: внутри VM он медленный и добавляет переменных.
 - `[first-boot] source = "from-iso"`, `ordering = "fully-up"` — хук запускается, когда
   `qm`/`pct`/`pvesh` уже доступны.
 
