@@ -45,7 +45,9 @@ curl -fsSL https://raw.githubusercontent.com/samohosting-ru/samohosting-isov2/ma
 
 Скрипт скачивает из этого репозитория TUI, движок, каталог и пресеты, создаёт
 systemd-юнит и команду `start-install` (синоним `samohosting-wizard`), но не включает
-автозагрузку. После установки wizard доступен по команде `start-install` в PVE shell.
+автозагрузку и не запускает его сам. После установки wizard запускается командой
+`start-install` в PVE shell — в SSH/Web GUI Shell интерфейс открывается прямо в текущем
+терминале.
 При установке из нашего ISO wizard автоматически показывается только на первом запуске;
 после перезагрузки на tty1 остаётся штатный PVE-login, повторно — `start-install`.
 

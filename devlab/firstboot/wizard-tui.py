@@ -947,6 +947,15 @@ def main():
     current_preset = None
     current_group = None
     install_preset = None
+    initial = load_install_state()
+    if initial and initial.get("running") and engine_alive(initial):
+        # При повторном/ручном запуске TUI показываем прогресс идущей установки.
+        install_preset = {
+            "name": initial.get("name") or "набор",
+            "apps": [a.get("id") for a in (initial.get("apps") or [])
+                     if a.get("id")],
+        }
+        screen = "install"
     autostart_cancelled = False
     autostart_deadline = None
     msg = ""
@@ -1354,7 +1363,10 @@ def main():
                     screen = "main"
     finally:
         curses.endwin()
-    subprocess.run(["systemctl", "start", "getty@tty1.service"], check=False)
+    # Возвращаем getty на tty1 только когда TUI был запущен systemd-сервисом
+    # (ручной запуск из SSH/Web Shell не должен трогать tty1/сервис).
+    if os.environ.get("SELFHOST_SERVICE") == "1":
+        subprocess.run(["systemctl", "start", "getty@tty1.service"], check=False)
 
 
 if __name__ == "__main__":

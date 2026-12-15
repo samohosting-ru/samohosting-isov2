@@ -84,6 +84,7 @@ Before=getty@tty1.service
 [Service]
 Type=simple
 Environment=TERM=linux-16color
+Environment=SELFHOST_SERVICE=1
 ExecStartPre=-/bin/sh -c 'f=$$(cat /etc/samohosting_installer/console-font 2>/dev/null); [ -n "$$f" ] && setfont -C /dev/tty1 "$$f" 2>/dev/null || true'
 ExecStart=/bin/bash /opt/samohosting_installer/run-wizard.sh
 StandardInput=tty
@@ -101,12 +102,11 @@ WantedBy=multi-user.target
 UNIT
 
 systemctl daemon-reload
-# Wizard не включаем в автозагрузку: запускается вручную командой start-install.
-# Штатный getty на tty1 возвращаем (важно при обновлении со старых сборок ISO).
+# Wizard не включаем в автозагрузку и НЕ запускаем здесь: пользователь сам
+# выполнит start-install в своём терминале (SSH/Web GUI Shell) и увидит TUI.
 systemctl enable getty@tty1.service >/dev/null 2>&1 || true
 systemctl disable selfhost-wizard-tui.service >/dev/null 2>&1 || true
-systemctl start selfhost-wizard-tui.service
 
 echo
-echo "Wizard установлен и запущен на tty1."
-echo "Для повторного запуска в PVE shell: start-install  (или samohosting-wizard)"
+echo "Wizard установлен."
+echo "Запуск из PVE shell: start-install  (или samohosting-wizard)"

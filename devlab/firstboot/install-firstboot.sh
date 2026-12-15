@@ -184,6 +184,7 @@ Before=getty@tty1.service
 [Service]
 Type=simple
 Environment=TERM=linux-16color
+Environment=SELFHOST_SERVICE=1
 ExecStartPre=-/bin/sh -c 'f=$$(cat /etc/samohosting_installer/console-font 2>/dev/null); [ -n "$$f" ] && setfont -C /dev/tty1 "$$f" 2>/dev/null || true'
 ExecStart=/bin/bash /opt/samohosting_installer/run-wizard.sh
 StandardInput=tty

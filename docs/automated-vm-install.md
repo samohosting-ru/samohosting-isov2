@@ -286,7 +286,10 @@ curl -fsSL https://raw.githubusercontent.com/samohosting-ru/samohosting-isov2/ma
 
 Скрипт скачивает `wizard-tui.py`, `install.py`, `run-wizard.sh`, каталог/пресеты
 из GitHub `dist/`, создаёт `/etc/samohosting_installer/*.url`, юнит и команду
-`start-install`, но не включает сервис в автозагрузку. Аварийный вход: `Ctrl+Alt+F2`…`F6`
+`start-install`; сервис не включается в автозагрузку и не запускается автоматически.
+Команда `start-install` в интерактивном терминале (SSH / Web GUI Shell) запускает TUI
+прямо в этом терминале (а если установка уже идёт — сразу открывает экран прогресса);
+без tty (из скриптов) — через сервис на tty1. Аварийный вход: `Ctrl+Alt+F2`…`F6`
 и SSH.
 
 ### 5.8 Ассерты

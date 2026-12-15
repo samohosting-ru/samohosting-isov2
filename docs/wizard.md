@@ -132,8 +132,10 @@ CPU = потоки хоста. Сумма ресурсов приложений 
   `Esc` и `q` в главном меню ничего не закрывают, а показывают подсказку.
 - Аварийный вход не теряется: `Ctrl+Alt+F2`…`F6` (getty по требованию) и SSH.
 - После перезагрузки на tty1 автоматически возвращается стандартный PVE-login; повторный
-  запуск wizard — `start-install`. На обычном PVE (без нашего ISO) сначала выполнить
-  bootstrap: `curl -fsSL https://raw.githubusercontent.com/samohosting-ru/samohosting-isov2/main/start-install.sh | bash`.
+  запуск wizard — `start-install`. В SSH / Web GUI Shell команда запускает TUI прямо в
+  текущем терминале (и сразу показывает прогресс, если установка уже идёт). На обычном PVE
+  (без нашего ISO) сначала выполнить bootstrap:
+  `curl -fsSL https://raw.githubusercontent.com/samohosting-ru/samohosting-isov2/main/start-install.sh | bash`.
 
 ## 5. Веб-версия
 
