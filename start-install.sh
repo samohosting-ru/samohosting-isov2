@@ -102,6 +102,8 @@ UNIT
 
 systemctl daemon-reload
 # Wizard не включаем в автозагрузку: запускается вручную командой start-install.
+# Штатный getty на tty1 возвращаем (важно при обновлении со старых сборок ISO).
+systemctl enable getty@tty1.service >/dev/null 2>&1 || true
 systemctl disable selfhost-wizard-tui.service >/dev/null 2>&1 || true
 systemctl start selfhost-wizard-tui.service
 
