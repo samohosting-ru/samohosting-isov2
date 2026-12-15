@@ -77,8 +77,13 @@ if (( reachable )); then
   tui="$(ssh_lab 'systemctl is-active selfhost-wizard-tui.service' 2>/dev/null || true)"
   [[ "$tui" == active ]] && add wizard_tui ok "$tui" || add wizard_tui fail "$tui"
 
-  getty="$(ssh_lab 'systemctl is-enabled getty@tty1.service 2>&1' || true)"
-  [[ "$getty" == disabled ]] && add getty_tty1 ok "$getty" || add getty_tty1 fail "$getty"
+  getty_en="$(ssh_lab 'systemctl is-enabled getty@tty1.service 2>&1' || true)"
+  getty_ac="$(ssh_lab 'systemctl is-active getty@tty1.service 2>&1' || true)"
+  if [[ "$getty_en" == enabled && "$getty_ac" != active ]]; then
+    add getty_tty1 ok "enabled, сейчас $getty_ac (tty1 занят wizard); после reboot будет PVE login"
+  else
+    add getty_tty1 fail "enabled=$getty_en active=$getty_ac"
+  fi
 
   stor="$(ssh_lab "pvesm status --storage $VM_STORAGE 2>/dev/null | awk 'NR==2 {print \$2, \$3}'" || true)"
   [[ "$stor" == *active* ]] && add pve_storage ok "$stor" || add pve_storage fail "$stor"

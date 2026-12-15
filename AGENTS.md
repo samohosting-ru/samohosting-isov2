@@ -84,9 +84,11 @@ Community Helper Scripts, рекомендованный пресет, пров�
 - **Репозитории после установки**: firstboot-хук отключает `pve-enterprise` и `ceph`
   (без подписки отдают 401 и ломают apt) и включает `pve-no-subscription`.
   `apt-get update` обязан работать сразу после установки; подписка — ручное включение.
-- **Консоль после установки**: `getty@tty1` выключен, `selfhost-wizard-tui` занимает tty1
-  (curses, русский интерфейс, шрифт `CyrSlav-Terminus32x16` с fallback). Аварийный вход —
-  `Ctrl+Alt+F2`..`F6` и SSH. Веб-заглушки на `:8000` нет.
+- **Консоль после установки**: при первой установке `selfhost-wizard-tui` занимает tty1
+  (curses, русский интерфейс, шрифт `CyrSlav-Terminus32x16` с fallback), но НЕ включён в
+  автозагрузку; после перезагрузки на tty1 штатный PVE login. Повторный запуск —
+  `start-install`/`samohosting-wizard`; на обычном PVE ставится `start-install.sh`
+  (bootstrap с GitHub). Аварийный вход — `Ctrl+Alt+F2`..`F6` и SSH. Веб-заглушки на `:8000` нет.
 - **Доставка wizard/движка/каталога**: `build.toml [wizard]` задаёт `tui_url`, `engine_url`,
   `catalog_url` (`[catalog].presets_url` — пресеты). Хук вшивает fallback-копии и пишет URL-ы
   в `/etc/samohosting_installer/*.url`; `run-wizard.sh` и TUI обновляют файлы с GitHub при

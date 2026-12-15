@@ -26,7 +26,9 @@
 │   ├── wizard-tui.py       # отрендеренный TUI (presets_url подставлен)
 │   ├── install-engine.py   # отрендеренный движок (JS Kuma подставлен)
 │   ├── catalog.json        # снапшот каталога
-│   └── presets.toml        # копия пресетов
+│   ├── presets.toml        # копия пресетов
+│   ├── run-wizard.sh       # лаунчер (обновление по URL + запуск TUI)
+│   └── samohosting-wizard.sh # команда start-install для PVE shell
 ├── docs/
 ├── LICENSE                 # AGPL-3.0-or-later для кода проекта
 ├── NOTICE                  # уведомления третьих сторон (Proxmox, Community Scripts)
@@ -60,7 +62,8 @@ ISO-образы лежат отдельно, в хранилище Proxmox: `/v
 ├── install-state.json    # состояние установки
 └── containers.json, logs/
 
-/etc/systemd/system/selfhost-wizard-tui.service
+/usr/local/bin/samohosting-wizard          # команда запуска wizard (синоним start-install)
+/etc/systemd/system/selfhost-wizard-tui.service   # не enabled; запускается вручную/при первой установке
 /root/selfhost-firstboot.done | .report     # маркер и отчёт хука
 /var/log/selfhost-firstboot.log | selfhost-tui.log | samohosting_installer-update.log
 ```
@@ -107,7 +110,8 @@ ISO ──установка──► VM: хук раскладывает /opt, 
                          └─► недоступно ──► встроенные fallback-копии
 
 Публикация для GitHub: devlab/build-dist.sh ──► dist/
-        (wizard-tui.py, install-engine.py, catalog.json, presets.toml)
+        (wizard-tui.py, install-engine.py, catalog.json, presets.toml,
+         run-wizard.sh, samohosting-wizard.sh)
 ```
 
 При разработке без ISO то же самое доставляется по SSH: `devlab/push.sh` (код),

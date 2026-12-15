@@ -90,7 +90,9 @@ contracts ──► platform/pve
 
 ## 4. Процессная модель
 
-- `selfhost-wizard-tui.service` — консольный UI на tty1 (curses); `run-wizard.sh` перед
+- `selfhost-wizard-tui.service` — консольный UI на tty1 (curses); запускается только при
+  первой установке (не в автозагрузке) или вручную командой `start-install`; на обычном PVE
+  ставится bootstrap-скриптом `start-install.sh`. `run-wizard.sh` перед
   стартом обновляет TUI/движок/каталог по URL из `/etc/samohosting_installer/*.url`
   (URL-ы приходят из `build.toml [wizard]`), с fallback на встроенные в ISO копии.
   Публикация обновлений для установленных систем — `devlab/build-dist.sh` + GitHub;

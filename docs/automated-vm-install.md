@@ -215,14 +215,19 @@ proxmox-auto-install-assistant prepare-iso proxmox-ve_9.2-1.iso \
 4. раскладывает **fallback-копии** TUI, движка, снапшота каталога и пресетов и сохраняет
    URL-ы обновления в `/etc/samohosting_installer/{tui,engine,catalog}.url`
    (плюс `presets.url`, `ip.base`, `domain`);
-5. включает `selfhost-wizard-tui.service` на tty1 (веб-заглушки нет). `ExecStart` —
+5. **запускает (не включает в автозагрузку)** `selfhost-wizard-tui.service` на tty1
+   (веб-заглушки нет); юнит лежит в `/etc/systemd/system`, но symlink в
+   `multi-user.target.wants` не создаётся. После перезагрузки wizard сам не стартует,
+   на tty1 возвращается штатный PVE-login; запустить снова — `start-install`
+   (синоним `samohosting-wizard`) из PVE shell. `ExecStart` —
    `/opt/samohosting_installer/run-wizard.sh`: перед запуском TUI он пытается обновить
    `wizard-tui.py`, `install.py` и `catalog.json` по URL из `/etc/samohosting_installer/*.url`,
    проверяет Python-синтаксис и JSON, а при недоступности источника оставляет встроенные
    файлы. Журнал обновлений — `/var/log/samohosting_installer-update.log`;
-6. **забирает консоль tty1**: `getty@tty1.service` выключается, `selfhost-wizard-tui.service`
-   запускает полноэкранный TUI на `/dev/tty1`. Стандартный PVE welcome и login на tty1
-   больше не появляются;
+6. **занимает консоль tty1 на первый запуск**: `getty@tty1.service` остаётся enabled,
+   но из-за `Conflicts=getty@tty1.service` останавливается на время работы wizard;
+   `selfhost-wizard-tui.service` показывает полноэкранный TUI на `/dev/tty1`.
+   После перезагрузки (сервис не в автозагрузке) снова появляется стандартный PVE login;
 7. всё логирует в `/var/log/selfhost-firstboot.log`.
 
 Ограничения ассистента: файл ≤ 1 MiB, обязателен shebang, доступны только интерпретаторы,
@@ -253,10 +258,10 @@ catalog_url = "https://raw.githubusercontent.com/<org>/<repo>/<branch-or-sha>/ca
 - **Миграция на другой репозиторий/URL**: меняем URL в `build.toml` и пересобираем ISO.
   В ISO попадают новые значения, хук записывает их в `/etc/samohosting_installer/*.url`
   (уже существующие локальные `.url` сохраняются — их можно поправить руками или удалить).
-- **Публикация файлов**: `bash devlab/build-dist.sh` собирает
-  `dist/` (`wizard-tui.py`, `install-engine.py`, `catalog.json`,
-  `presets.toml`). Движок в dist уже отрендерен (подставлен JS мониторов Uptime Kuma).
-  Эти четыре файла кладутся в корень выбранной ветки GitHub.
+- **Публикация файлов**: `bash devlab/build-dist.sh` собирает `dist/`
+  (`wizard-tui.py`, `install-engine.py`, `catalog.json`, `presets.toml`,
+  `run-wizard.sh`, `samohosting-wizard.sh`). Движок в dist уже отрендерен (подставлен JS
+  мониторов Uptime Kuma). Каталог `dist/` коммитится в ветку GitHub.
 - **Офлайн/недоступный GitHub**: launcher качает три файла параллельно, делает до двух попыток с короткими таймаутами
   (`--connect-timeout 3 --max-time 8`), затем TUI стартует на встроенных копиях.
   `catalog.json` и пресеты также лежат в хуке; установка не зависит от сети для старта UI.
@@ -264,10 +269,25 @@ catalog_url = "https://raw.githubusercontent.com/<org>/<repo>/<branch-or-sha>/ca
   `updated ... from ...` или `update failed: ...`; проверка выполняется заменой URL на
   тестовый HTTP-сервер (см. `docs/testing.md`).
 
-Консоль после установки: `selfhost-wizard-tui.service` держит `TTYPath=/dev/tty1` и
-`Conflicts=getty@tty1.service`. Аварийный вход не теряется: `Ctrl+Alt+F2`…`F6` поднимают
-обычный getty по требованию, плюс работает SSH. Вернуть PVE-login:
-`systemctl enable --now getty@tty1 && systemctl disable --now selfhost-wizard-tui`.
+Консоль: при первой установке `selfhost-wizard-tui.service` занимает `/dev/tty1`
+(`Conflicts=getty@tty1.service`) и показывает wizard; в автозагрузку сервис не включён.
+После перезагрузки на tty1 — штатный PVE-login. Повторный запуск wizard из PVE shell:
+
+```bash
+start-install            # или samohosting-wizard
+```
+
+На хосте PVE, установленном из обычного ISO Proxmox (без нашего ISO), wizard можно
+поставить и запустить bootstrap-скриптом:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/samohosting-ru/samohosting-isov2/main/start-install.sh | bash
+```
+
+Скрипт скачивает `wizard-tui.py`, `install.py`, `run-wizard.sh`, каталог/пресеты
+из GitHub `dist/`, создаёт `/etc/samohosting_installer/*.url`, юнит и команду
+`start-install`, но не включает сервис в автозагрузку. Аварийный вход: `Ctrl+Alt+F2`…`F6`
+и SSH.
 
 ### 5.8 Ассерты
 
@@ -286,7 +306,7 @@ catalog_url = "https://raw.githubusercontent.com/<org>/<repo>/<branch-or-sha>/ca
 | `firstboot_marker` | `/root/selfhost-firstboot.done` существует и непуст |
 | `firstboot_report` | отчёт хука записан |
 | `wizard_tui` | `selfhost-wizard-tui.service` активен (консоль занята wizard) |
-| `getty_tty1` | `getty@tty1.service` выключен — PVE-login на tty1 не появляется |
+| `getty_tty1` | `getty@tty1.service` enabled, но не active (tty1 занят wizard); после reboot — PVE-login |
 | `pve_storage` | `local-lvm` в статусе `active` |
 | `root_fs` | `df /` отвечает |
 | `boot_order` | `boot: order=scsi0` (а не ISO) |

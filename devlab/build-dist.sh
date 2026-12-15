@@ -4,7 +4,8 @@
 # ISO-хук и лаунчер забирают эти файлы по URL из build.toml [wizard] и
 # [catalog].presets_url. Содержимое dist-каталога можно класть в корень
 # ветки GitHub как есть:
-#   wizard-tui.py, install-engine.py, catalog.json, presets.toml
+#   wizard-tui.py, install-engine.py, catalog.json, presets.toml,
+#   run-wizard.sh, samohosting-wizard.sh
 #
 # По умолчанию результат кладётся в dist/ в корне репозитория (он публикуется
 # в GitHub и на него указывают URL-ы из build.toml).
@@ -36,7 +37,10 @@ presets_url = (cfg.get("catalog") or {}).get("presets_url", "").strip()
 PY
 cp "${ROOT_DIR}/catalog/snapshot/catalog.json" "${OUT}/catalog.json"
 cp "${ROOT_DIR}/catalog/presets.toml" "${OUT}/presets.toml"
-chmod +x "${OUT}/wizard-tui.py" "${OUT}/install-engine.py"
+cp "${ROOT_DIR}/devlab/firstboot/run-wizard.sh" "${OUT}/run-wizard.sh"
+cp "${ROOT_DIR}/devlab/firstboot/samohosting-wizard.sh" "${OUT}/samohosting-wizard.sh"
+chmod +x "${OUT}/wizard-tui.py" "${OUT}/install-engine.py" \
+         "${OUT}/run-wizard.sh" "${OUT}/samohosting-wizard.sh"
 
 # Проверки: синтаксис, валидный JSON, никаких нераскрытых плейсхолдеров.
 rm -rf "${OUT}/__pycache__"
@@ -48,6 +52,9 @@ json.load(open(out / "catalog.json", encoding="utf-8"))
 for name in ("wizard-tui.py", "install-engine.py"):
     text = (out / name).read_text()
     ast.parse(text, filename=name)
+for name in ("run-wizard.sh", "samohosting-wizard.sh"):
+    if not (out / name).is_file():
+        raise SystemExit(f"{name}: отсутствует в dist")
     for marker in ("@KUMA_MONITORS_JS@", "@PRESETS_URL@"):
         if marker in text:
             raise SystemExit(f"{name}: не раскрыт {marker}")

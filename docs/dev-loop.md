@@ -100,7 +100,7 @@ ssh root@<ip> 'rm -f /root/selfhost-firstboot.done && bash /opt/samohosting_inst
 
 ```bash
 bash devlab/build-dist.sh
-# dist/{wizard-tui.py,install-engine.py,catalog.json,presets.toml}
+# dist/{wizard-tui.py,install-engine.py,catalog.json,presets.toml,run-wizard.sh,samohosting-wizard.sh}
 ```
 
 Четыре файла кладутся в корень ветки, на которую указывают URL-ы. После этого правки

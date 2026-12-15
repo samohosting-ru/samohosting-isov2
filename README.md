@@ -33,6 +33,21 @@ wizard на русском, каталог Community Helper Scripts, прове�
 Подробности — в `docs/architecture.md`, `docs/layout.md`, `docs/automated-vm-install.md`,
 `docs/testing.md`, `docs/catalog.md`.
 
+## Запуск wizard на обычном Proxmox VE
+
+На машине, где уже стоит Proxmox VE из стандартного ISO, wizard можно поставить и
+запустить одной командой (из root shell PVE):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/samohosting-ru/samohosting-isov2/main/start-install.sh | bash
+```
+
+Скрипт скачивает из этого репозитория TUI, движок, каталог и пресеты, создаёт
+systemd-юнит и команду `start-install` (синоним `samohosting-wizard`), но не включает
+автозагрузку. После установки wizard доступен по команде `start-install` в PVE shell.
+При установке из нашего ISO wizard автоматически показывается только на первом запуске;
+после перезагрузки на tty1 остаётся штатный PVE-login, повторно — `start-install`.
+
 ## Сборка и проверка
 
 Сборка ISO рассчитана на хост Proxmox VE с установленным
