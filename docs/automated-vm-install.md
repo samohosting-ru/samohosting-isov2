@@ -165,7 +165,8 @@ proxmox-auto-install-assistant prepare-iso proxmox-ve_9.2-1.iso \
 ### 5.5 VM
 
 `qm create` с параметрами: OVMF (`pre-enrolled-keys=0`), virtio-scsi-single, 40 GB на
-`local-lvm`, 16 GB RAM (нижний порог тренировки), 12 ядер, `--cpu host`, фиксированный MAC
+`local-lvm`, 120 GB (для полного E2E с 8 приложениями; для минимальной установки
+достаточно 40 GB), 16 GB RAM (нижний порог тренировки), 12 ядер, `--cpu host`, фиксированный MAC
 лабораторной VM (только для devlab, в ISO не входит), последовательная консоль и QEMU agent.
 Загрузка — `order=ide2`.
 

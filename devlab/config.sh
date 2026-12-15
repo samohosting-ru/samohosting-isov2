@@ -22,7 +22,7 @@ VMID="${VMID:-900}"
 VM_NAME="$(cfg identity.hostname)"
 VM_MEM="${VM_MEM:-16384}"   # 16 GB — нижний порог тренировки (профиль "Comfortable")
 VM_CORES="${VM_CORES:-12}"
-VM_DISK_GB="${VM_DISK_GB:-40}"
+VM_DISK_GB="${VM_DISK_GB:-120}"   # полный E2E с 8 приложениями требует заметного local-lvm
 VM_STORAGE="${VM_STORAGE:-local-lvm}"
 BRIDGE="${BRIDGE:-vmbr0}"
 
