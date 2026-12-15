@@ -919,9 +919,9 @@ def run_base_container(app: str, ctid: int, res: dict, ref: str,
             if container_ip(ctid):
                 break
             time.sleep(2)
-        cleanup_proxy_in_container(ctid)
-        if proxy:
-            configure_docker_proxy(ctid, restart=True)
+        # Прокси-настройки Docker (daemon.json) уже записаны injector'ом до
+        # установки Docker; addon сам настроит/перезапустит Docker при
+        # необходимости. Лишние restart'ы здесь дают systemd start-limit-hit.
         return True, f"базовый контейнер {ctid} создан"
     tail = log_path.read_text(errors="replace")[-4000:]
     return False, "ошибка базового LXC: " + clean_error(tail)
