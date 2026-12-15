@@ -65,6 +65,11 @@ Community Helper Scripts, рекомендованный пресет, пров�
   блок >100%. Диск: `tight` >85% свободного пула. CPU: `tight` >1× потоков, блок >2×.
   Приложение, которому не хватает ресурсов само по себе, — `does not fit` независимо от суммы.
   Никогда не «уменьшаем» приложение молча и не прячем `tight` за дефолтом.
+- **Community Scripts core**: версия `community-scripts/core` закреплена в
+  `build.toml → [catalog].core_ref` и передаётся как `COMMUNITY_SCRIPTS_CORE_URL`
+  (подстановка — `devlab/wizard_dist.py`, `dist/install-engine.py`). Движок создаёт
+  `/usr/local/community-scripts/diagnostics` (`DIAGNOSTICS=no`) и кладёт в `PATH` заглушку
+  `whiptail`, чтобы helper-скрипты не вставали на интерактивных whiptail-окнах.
 - **IPAM**: пул `.200–.250` (последний октет от `[stack].ip_base`, по умолчанию `200`),
   подсеть берётся из фактической сети хоста; исчерпание пула падает на этапе review, а не в середине.
   Хост при автоустановке получает адрес по DHCP (`network.mode = "dhcp"`), IP/MAC в ISO не вшиваются;

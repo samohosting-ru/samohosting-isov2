@@ -123,6 +123,24 @@ STALE и конфликтом не считаются). Любой FAIL — вы
 
 `validate-answer` вызывается на каждом билде. Дрейф схемы ломает сборку, а не установку.
 
+### 5.3.1 Пин `community-scripts/core`
+
+Скрипты `community-scripts/ProxmoxVE` подключают общее ядро из отдельного репозитория
+`community-scripts/core`; раньше оно тянулось с плавающего `main` и ломало автоустановку
+при изменениях upstream. Теперь:
+
+- коммит ядра закреплён в `build.toml → [catalog].core_ref`;
+- `devlab/wizard_dist.py` подставляет его в URL `COMMUNITY_SCRIPTS_CORE_URL`
+  (`https://raw.githubusercontent.com/community-scripts/core/<commit>`) и в движок,
+  и в `dist/install-engine.py`;
+- движок передаёт `COMMUNITY_SCRIPTS_CORE_URL` всем helper-процессам и перед запуском
+  создаёт `/usr/local/community-scripts/diagnostics` с `DIAGNOSTICS=no` — иначе свежий
+  core спрашивает в whiptail про отправку диагностики;
+- в начало `PATH` helper-процессов кладётся заглушка `whiptail`
+  (`/opt/samohosting_installer/bin/whiptail`): `msgbox`/предупреждения о свободном месте
+  закрываются автоматически, вопрос о диагностике получает «нет». Без неё unattended-режим
+  core всё равно мог показать модальное окно и зависнуть.
+
 ### 5.4 prepare-iso
 
 ```bash
