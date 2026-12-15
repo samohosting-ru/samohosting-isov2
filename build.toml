@@ -40,6 +40,9 @@ preset    = "starter-lab"
 [catalog]
 upstream       = "community-scripts/ProxmoxVE"
 ref            = "2026.11.0"
+# Пин движка community-scripts/core (раньше тянулся с плавающего main —
+# upstream менял интерактивные вопросы и ломал автоустановку).
+core_ref       = "6b1b68b60ce0bac79e7336454f4d04f7cbfb7e32"
 refresh        = "on-first-boot"
 offline_bundle = false
 presets_url    = "https://raw.githubusercontent.com/samohosting-ru/samohosting-isov2/main/dist/presets.toml"

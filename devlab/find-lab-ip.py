@@ -20,13 +20,15 @@ from concurrent.futures import ThreadPoolExecutor
 
 
 def neigh_ip(mac: str) -> str | None:
-    out = subprocess.run(["ip", "neigh", "show"], capture_output=True,
+    # Только IPv4: IPv6 link-local (fe80::…) тоже может быть в ARP/neigh,
+    # но SSH по нему в лабораторной сети не нужен.
+    out = subprocess.run(["ip", "-4", "neigh", "show"], capture_output=True,
                          text=True).stdout
     mac_l = mac.lower()
     for line in out.splitlines():
         if f"lladdr {mac_l}" in line.lower():
             parts = line.split()
-            if parts:
+            if parts and "." in parts[0]:
                 return parts[0]
     return None
 

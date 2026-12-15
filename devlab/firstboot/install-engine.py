@@ -27,6 +27,8 @@ LOG_DIR = STATE_DIR / "logs"
 CONTAINERS_FILE = STATE_DIR / "containers.json"
 CATALOG_FILE = STATE_DIR / "catalog.json"
 RAW_BASE = "https://raw.githubusercontent.com/community-scripts/ProxmoxVE"
+CORE_URL = os.environ.get("SELFHOST_CORE_URL", "@CORE_URL@")
+DIAGNOSTICS_FILE = Path("/usr/local/community-scripts/diagnostics")
 DASHBOARD_CONF_URL = os.environ.get(
     "SELFHOST_DASHBOARD_CONF",
     "https://raw.githubusercontent.com/samohosting-ru/samohosting-scripts/"
@@ -627,6 +629,24 @@ def next_ctid(used: set[int]) -> int:
     raise RuntimeError("свободных CTID в пуле .200–.250 нет")
 
 
+def ensure_diagnostics_off() -> None:
+    """Не даём свежему core спрашивать про отправку диагностики.
+
+    В community-scripts/core при отсутствии /usr/local/community-scripts/diagnostics
+    вызывается whiptail с вопросом Send Diagnostics? — в автоустановке это
+    зависание. Создаём файл с DIAGNOSTICS=no; если файл уже есть, не трогаем.
+    """
+    try:
+        if not DIAGNOSTICS_FILE.exists():
+            DIAGNOSTICS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            DIAGNOSTICS_FILE.write_text(
+                "DIAGNOSTICS=no\n# Disabled by samohosting installer\n",
+                encoding="utf-8",
+            )
+    except OSError:
+        pass
+
+
 def upstream_ref() -> str:
     catalog = load_json(CATALOG_FILE, {})
     return (catalog.get("upstream") or {}).get("commit") or "main"
@@ -732,6 +752,7 @@ def run_base_container(app: str, ctid: int, res: dict, ref: str,
         "var_verbose": "yes",
         "mode": "default",
         "COMMUNITY_SCRIPTS_URL": f"{RAW_BASE}/{ref}",
+        "COMMUNITY_SCRIPTS_CORE_URL": CORE_URL,
         "TERM": "xterm",
     })
     proxy_env(env)
@@ -1208,6 +1229,7 @@ def run_install(app_id: str, ctid: int, res: dict, ref: str, log_path: Path,
         "var_verbose": "yes",
         "mode": "default",
         "COMMUNITY_SCRIPTS_URL": f"{RAW_BASE}/{ref}",
+        "COMMUNITY_SCRIPTS_CORE_URL": CORE_URL,
         "TERM": "xterm",
     })
     proxy_env(env)
@@ -1820,6 +1842,7 @@ def main() -> int:
     apps = [app for app in requested if app not in DASHBOARD_APPS]
     apps += [app for app in requested if app in DASHBOARD_APPS]
 
+    ensure_diagnostics_off()
     catalog = load_json(CATALOG_FILE, {})
     containers = load_json(CONTAINERS_FILE, {})
     for app, info in list(containers.items()):
