@@ -418,49 +418,6 @@ sections:
       - *ref_26
       - *ref_27
       - *ref_28
-  - name: Мониторинги
-    icon: fas fa-chart-line
-    displayData:
-      sortBy: default
-      rows: 1
-      cols: 1
-      collapsed: false
-      hideForGuests: false
-    items:
-      - &ref_29
-        title: Glances
-        description: Мониторинг Вашего сервера
-        icon: >-
-          https://raw.githubusercontent.com/runtipi/runtipi-appstore/refs/heads/master/apps/glances/metadata/logo.jpg
-        url: http://localhost:1002/
-        target: newtab
-        statusCheck: true
-        statusCheckAllowInsecure: true
-        statusCheckAcceptCodes: '200'
-        id: 0_11887_glances
-      - &ref_30
-        title: Мониторинг
-        description: Uptime-Kuma
-        icon: >-
-          https://cdn.jsdelivr.net/gh/walkxcode/dashboard-icons/png/uptime-kuma.png
-        url: http://localhost/app-store/migrated/uptime-kuma
-        target: newtab
-        statusCheck: true
-        statusCheckAllowInsecure: true
-        id: 1_11887_
-      - &ref_31
-        title: Gotify
-        description: личный сервер уведомлений
-        icon: https://cdn.jsdelivr.net/gh/walkxcode/dashboard-icons/png/gotify.png
-        url: http://localhost/app-store/migrated/gotify
-        target: newtab
-        statusCheck: true
-        statusCheckAllowInsecure: true
-        id: 2_11887_gotify
-    filteredItems:
-      - *ref_29
-      - *ref_30
-      - *ref_31
   - name: AI
     icon: far fa-robot
     displayData:
@@ -554,6 +511,49 @@ sections:
     filteredItems:
       - *ref_36
       - *ref_37
+  - name: Мониторинги
+    icon: fas fa-chart-line
+    displayData:
+      sortBy: default
+      rows: 1
+      cols: 1
+      collapsed: false
+      hideForGuests: false
+    items:
+      - &ref_29
+        title: Glances
+        description: Мониторинг Вашего сервера
+        icon: >-
+          https://raw.githubusercontent.com/runtipi/runtipi-appstore/refs/heads/master/apps/glances/metadata/logo.jpg
+        url: http://localhost:1002/
+        target: newtab
+        statusCheck: true
+        statusCheckAllowInsecure: true
+        statusCheckAcceptCodes: '200'
+        id: 0_11887_glances
+      - &ref_30
+        title: Мониторинг
+        description: Uptime-Kuma
+        icon: >-
+          https://cdn.jsdelivr.net/gh/walkxcode/dashboard-icons/png/uptime-kuma.png
+        url: http://localhost/app-store/migrated/uptime-kuma
+        target: newtab
+        statusCheck: true
+        statusCheckAllowInsecure: true
+        id: 1_11887_
+      - &ref_31
+        title: Gotify
+        description: личный сервер уведомлений
+        icon: https://cdn.jsdelivr.net/gh/walkxcode/dashboard-icons/png/gotify.png
+        url: http://localhost/app-store/migrated/gotify
+        target: newtab
+        statusCheck: true
+        statusCheckAllowInsecure: true
+        id: 2_11887_gotify
+    filteredItems:
+      - *ref_29
+      - *ref_30
+      - *ref_31
   - name: Уголок разработчика
     icon: far fa-code
     displayData:

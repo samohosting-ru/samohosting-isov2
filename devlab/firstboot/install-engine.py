@@ -149,6 +149,44 @@ function keyOf(monitor) {
     process.exit(1);
 });"""
 
+KUMA_APIKEY_JS = r"""#!/usr/bin/env node
+const { readFileSync } = require("fs");
+const { io } = require("/opt/uptime-kuma/node_modules/socket.io-client");
+const cfg = JSON.parse(readFileSync(0, "utf8"));
+const url = cfg.url || "http://127.0.0.1:3001";
+const socket = io(url, { transports: ["polling"], reconnection: false, timeout: 15000 });
+function call(event, ...args) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${event}: timeout`)), 20000);
+    socket.emit(event, ...args, (res) => { clearTimeout(timer); resolve(res); });
+  });
+}
+let knownKeys = [];
+socket.on("apiKeyList", (list) => { knownKeys = Array.isArray(list) ? list : []; });
+(async () => {
+  await new Promise((resolve, reject) => {
+    socket.once("connect", resolve);
+    socket.once("connect_error", reject);
+  });
+  const login = await call("login", { username: cfg.username, password: cfg.password, token: "" });
+  if (!login.ok) throw new Error(`login: ${login.msg}`);
+  try {
+    await call("getAPIKeyList");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    for (const key of knownKeys) {
+      if (key && key.name === cfg.name) await call("deleteAPIKey", key.id);
+    }
+  } catch (err) { /* ignore cleanup errors */ }
+  const res = await call("addAPIKey", { name: cfg.name, expires: null, active: 1 });
+  if (!res.ok) throw new Error(`addAPIKey: ${res.msg}`);
+  process.stdout.write(JSON.stringify({ ok: true, key: res.key, keyID: res.keyID }));
+})().catch((err) => {
+  process.stderr.write(String(err.message || err) + "\n");
+  process.exitCode = 1;
+}).finally(() => socket.close());
+"""
+
+KUMA_API_KEY_FILE = STATE_DIR / "kuma-api-key"
 IP_BASE_FILE = "/etc/samohosting_installer/ip.base"
 DOMAIN_FILE = "/etc/samohosting_installer/domain"
 CREDENTIALS_HOST_DIR = Path("/mnt/credentials")
@@ -1696,6 +1734,88 @@ def credential_entries(creds: dict, containers: dict | None = None,
     return entries
 
 
+def kuma_key_works(kuma_url: str, key: str) -> bool:
+    try:
+        url = kuma_url.rstrip("/") + "/metrics"
+        res = subprocess.run(
+            ["curl", "--noproxy", "*", "-fsS", "--max-time", "10",
+             "-u", f":{key}", "-o", "/dev/null", "-w", "%{http_code}", url],
+            capture_output=True, text=True, timeout=15,
+        )
+        return res.returncode == 0 and res.stdout.strip() == "200"
+    except Exception:
+        return False
+
+
+def ensure_kuma_dashboard_key(kuma_ctid: int, kuma_url: str) -> str | None:
+    """Возвращает API-ключ Uptime Kuma для виджета Dashy (создаёт при необходимости)."""
+    try:
+        cached = KUMA_API_KEY_FILE.read_text().strip()
+        if cached and kuma_key_works(kuma_url, cached):
+            return cached
+    except OSError:
+        pass
+    creds = read_credentials()
+    entry = creds.get("uptimekuma") or {}
+    username = entry.get("login") or entry.get("user") or "admin"
+    password = entry.get("password") or ""
+    if not password:
+        return None
+    try:
+        write_script = subprocess.run(
+            ["pct", "exec", str(kuma_ctid), "--", "sh", "-c",
+             "cat > /tmp/kuma-apikey.js"],
+            input=KUMA_APIKEY_JS, text=True, capture_output=True, timeout=30,
+        )
+        if write_script.returncode != 0:
+            return None
+        payload = {
+            "url": "http://127.0.0.1:3001",
+            "username": username,
+            "password": password,
+            "name": "Dashy dashboard",
+        }
+        result = subprocess.run(
+            ["pct", "exec", str(kuma_ctid), "--", "node", "/tmp/kuma-apikey.js"],
+            input=json.dumps(payload), text=True, capture_output=True, timeout=90,
+        )
+        if result.returncode != 0:
+            return None
+        data = json.loads(result.stdout.strip().splitlines()[-1])
+        key = str(data.get("key") or "").strip()
+        if not data.get("ok") or not key:
+            return None
+        KUMA_API_KEY_FILE.write_text(key + "\n", encoding="utf-8")
+        KUMA_API_KEY_FILE.chmod(0o600)
+        return key if kuma_key_works(kuma_url, key) else None
+    except Exception:
+        return None
+
+
+def add_uptimekuma_widget(doc: dict, kuma_url: str, api_key: str) -> None:
+    """Вставляет секцию с виджетом Uptime Kuma перед секцией «Мониторинги»."""
+    section = {
+        "name": "Мониторинг сервисов",
+        "icon": "fas fa-heartbeat",
+        "displayData": {"cols": 1, "rows": 2},
+        "widgets": [{
+            "type": "uptime-kuma",
+            "useProxy": True,
+            "updateInterval": 30,
+            "options": {
+                "url": kuma_url.rstrip("/") + "/metrics",
+                "apiKey": api_key,
+            },
+        }],
+    }
+    sections = [s for s in (doc.get("sections") or [])
+                if s.get("name") != "Мониторинг сервисов"]
+    index = next((i for i, s in enumerate(sections)
+                  if s.get("name") == "Мониторинги"), len(sections))
+    sections.insert(index, section)
+    doc["sections"] = sections
+
+
 def fetch_dashboard_yaml(url: str, dest: Path) -> dict | None:
     """Скачивает YAML конфига Dashy (с учётом прокси движка)."""
     try:
@@ -1927,6 +2047,18 @@ def configure_dashy(dashy_ctid: int, containers: dict, host_ip: str,
         page_files.append((filename, local))
         page_docs.append(page_doc)
 
+    # Виджет Uptime Kuma по умолчанию (если Kuma установлена вместе с Dashy).
+    kuma_widget_added = False
+    kuma_info = containers.get("uptimekuma") or {}
+    kuma_url = kuma_info.get("url")
+    if kuma_info.get("ctid") and kuma_url:
+        kuma_key = ensure_kuma_dashboard_key(int(kuma_info["ctid"]), kuma_url)
+        if kuma_key:
+            add_uptimekuma_widget(doc, kuma_url, kuma_key)
+            kuma_widget_added = True
+        else:
+            warnings.append("Uptime Kuma: не удалось создать API-ключ для виджета")
+
     # Ссылки на установленные приложения, которых нет в шаблоне.
     used = set()
     for section in doc.get("sections") or []:
@@ -2003,6 +2135,8 @@ def configure_dashy(dashy_ctid: int, containers: dict, host_ip: str,
     msg = f"дашборд настроен: {links} ссылок"
     if pushed_pages:
         msg += f", страниц: {pushed_pages}"
+    if kuma_widget_added:
+        msg += ", виджет Uptime Kuma"
     if warnings:
         msg += "; " + "; ".join(warnings)
     return msg
