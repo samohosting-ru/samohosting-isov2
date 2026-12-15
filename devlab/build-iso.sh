@@ -32,5 +32,23 @@ proxmox-auto-install-assistant prepare-iso "$ISO_DIR/$SRC_ISO" \
   --on-first-boot "$HOOK_RENDERED" \
   --output "$BUILD_ISO_PATH"
 
+# --- Экран подтверждения/выбора диска перед автоустановкой -------------------
+# Штатного pre-install хука в Proxmox auto-installer нет, поэтому в initrd
+# подменяем proxmox-fetch-answer обёрткой, а сам скрипт кладём в корень ISO.
+PICKER="$DEVLAB_DIR/firstboot/disk-picker.sh"
+PATCHED_INITRD="$OUT_DIR/initrd-picker.img"
+python3 "$DEVLAB_DIR/patch-initrd.py" \
+  --source-iso "$ISO_DIR/$SRC_ISO" \
+  --picker "$PICKER" \
+  --out "$PATCHED_INITRD"
+
+ISO_UUID="$(xorriso -dev "$BUILD_ISO_PATH" -report_system_area cmd 2>/dev/null \
+  | awk '/^-volume_date uuid /{gsub(/\x27/,"",$3); print $3; exit}')"
+XORRISO_ARGS=(-boot_image any keep)
+[[ -n "$ISO_UUID" ]] && XORRISO_ARGS+=(-volume_date uuid "$ISO_UUID")
+xorriso "${XORRISO_ARGS[@]}" -dev "$BUILD_ISO_PATH" \
+  -map "$PICKER" /selfhost-disk-picker.sh \
+  -map "$PATCHED_INITRD" /boot/initrd.img >/dev/null
+
 echo "== inspect-iso =="
 proxmox-auto-install-assistant inspect-iso "$BUILD_ISO_PATH"

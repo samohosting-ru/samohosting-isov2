@@ -15,9 +15,10 @@
 │   ├── presets.toml        # канонические пресеты (TOML)
 │   └── snapshot/           # сгенерированный catalog.json (руками не править)
 ├── devlab/
-│   ├── firstboot/          # шаблон хука, wizard-tui.py, install-engine.py, JS мониторов
+│   ├── firstboot/          # шаблон хука, wizard-tui.py, install-engine.py, disk-picker.sh
 │   ├── *.sh                # preflight, build-iso, build-dist, run, reset, push, assert…
 │   ├── render-answer.py    # build.toml → answer.toml
+│   ├── patch-initrd.py     # патч /init в initrd: обёртка выбора диска
 │   ├── render-hook.py      # build.toml → хук с URL, TUI, движком и каталогом
 │   ├── wizard_dist.py      # рендер движка для хука и публикации на GitHub
 │   └── out/                # артефакты прогонов: answer, hook, evidence, скриншоты
@@ -99,6 +100,7 @@ ISO-образы лежат отдельно, в хранилище Proxmox: `/v
 build.toml ──render-answer.py──► answer.toml
 build.toml ──render-hook.py───► хук: URL-ы + fallback TUI/движка/каталога/пресетов
         (answer + хук) ──prepare-iso──► ISO
+              + patch-initrd.py + disk-picker.sh ──xorriso──► ISO с экраном выбора диска
 ISO ──установка──► VM: хук раскладывает /opt, /etc, /var и запускает run-wizard.sh
                          │
                          ├─► GitHub raw URL (tui_url/engine_url/catalog_url) ──► свежие файлы

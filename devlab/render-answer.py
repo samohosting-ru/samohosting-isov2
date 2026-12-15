@@ -125,7 +125,8 @@ def main() -> int:
         "[disk-setup]",
         f"filesystem = {toml_str(storage['filesystem'])}",
         *(
-            ['filter.DEVNAME = "/dev/[nsv]*"'] if disk == "auto"
+            ['# selfhost-disk-auto', 'filter.DEVNAME = "/dev/[nsv]*"']
+            if disk == "auto"
             else [f"disk-list = [{toml_str(disk)}]"]
         ),
         "",

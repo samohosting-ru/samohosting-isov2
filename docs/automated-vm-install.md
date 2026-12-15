@@ -109,12 +109,15 @@ STALE и конфликтом не считаются). Любой FAIL — вы
   находит выданный DHCP-адрес в ARP-таблице моста. Режим `static` в `render-answer.py`
   остаётся поддержанным (`cidr`, `gateway`, `dns`, `mac` + `filter.ID_NET_NAME_MAC`).
 - `disk-setup.filesystem = "ext4"`, выбор диска:
-  - при `[storage].disk = "auto"` пишется `filter.DEVNAME = "/dev/[nsv]*"` — для `ext4`
-    Proxmox берёт первый подходящий диск (порядок имён: `nvme*` → `sd*` → `vd*`);
-    так один ISO ставится и на SATA SSD (`sda`), и на NVMe (`nvme0n1`), и в VM (`sda`);
+  - при `[storage].disk = "auto"` в answer пишутся маркер `# selfhost-disk-auto` и
+    `filter.DEVNAME = "/dev/[nsv]*"`; перед установкой обёртка (см. 5.4.1) заменяет это
+    на `disk-list = ["<выбранный>"]`. Приоритет по умолчанию (первый выбранный в списке):
+    SATA SSD (`sd*`, `rotational=0`) → NVMe → SATA HDD → virtio; USB/removable исключаются;
   - при явном `disk = "sda"`/`"nvme0n1"` пишется `disk-list = ["sda"]` (ровно один диск,
-    для `ext4`/`xfs` больше одного нельзя). `disk-list` и `filter` вместе запрещены.
-  ZFS отложен: внутри VM он медленный и добавляет переменных.
+    для `ext4`/`xfs` больше одного нельзя). Выбор диска не показывается, но экран
+    предупреждения с кнопкой «Продолжить» показывается всегда.
+  `disk-list` и `filter` вместе запрещены. ZFS отложен: внутри VM он медленный и добавляет
+  переменных.
 - `[first-boot] source = "from-iso"`, `ordering = "fully-up"` — хук запускается, когда
   `qm`/`pct`/`pvesh` уже доступны.
 
@@ -133,6 +136,31 @@ proxmox-auto-install-assistant prepare-iso proxmox-ve_9.2-1.iso \
 
 В ISO появляется пункт «Automated Installation», который выбирается сам через 10 секунд.
 `inspect-iso` после сборки показывает, что answer и хук действительно внутри.
+
+### 5.4.1 Экран подтверждения и выбора диска
+
+Штатного pre-install хука у Proxmox auto-installer нет, поэтому `devlab/build-iso.sh`
+после `prepare-iso` дорабатывает загрузочный образ:
+
+- `devlab/firstboot/disk-picker.sh` кладётся в корень ISO как `/selfhost-disk-picker.sh`;
+- `devlab/patch-initrd.py` патчит `/init` в `/boot/initrd.img`: до `switch_root` в overlay
+  установщика кладётся обёртка вместо `/usr/bin/proxmox-fetch-answer` (оригинал
+  сохраняется как `proxmox-fetch-answer.real`);
+- затем `xorriso` заменяет `/boot/initrd.img` и добавляет скрипт в готовый ISO.
+
+При запуске автоустановки обёртка (вывод на `/dev/tty1`, stdout остаётся answer-файлом):
+
+1. показывает сообщение «Уважаемый пользователь, сейчас будет произведена установка
+   Proxmox Samohosting Edition v2… ВАЖНО! будет полностью стерт диск …»;
+2. если дисков несколько (режим `disk = "auto"`), показывает список с размером, типом
+   и моделью; стрелки — выбор, Enter — зафиксировать выбор и перейти к «Продолжить»;
+   для одного диска и при явном `disk-list` список не показывается;
+3. ждёт нажатия Enter на кнопке «Продолжить» — таймаута нет, без подтверждения установка
+   не начинается; и только затем отдаёт изменённый answer автоустановщику.
+
+Патч привязан к `/init` из PVE 9.2-1 (sha256 закреплён в `devlab/fetch-iso.sh`);
+при обновлении версии ISO `patch-initrd.py` должен найти ожидаемый фрагмент `/init`
+и упадёт на сборке, если он изменился.
 
 ### 5.5 VM
 

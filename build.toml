@@ -16,9 +16,9 @@ root_ssh_keys = []              # для devlab ключ подставляет�
 
 [storage]
 filesystem = "ext4"
-# "auto" — универсальный выбор: первый подходящий диск среди nvme*/sd*/vd*
-# (фильтр answer-файла filter.DEVNAME = "/dev/[nsv]*"); работает и для SATA SSD (sda),
-# и для NVMe (nvme0n1). Для явного выбора укажи имя: "sda", "nvme0n1", "vda".
+# "auto" — перед установкой появится экран подтверждения; если дисков несколько,
+# будет выбор. Приоритет по умолчанию: SATA SSD → NVMe → SATA HDD → virtio.
+# Для фиксированного диска без выбора укажи имя: "sda", "nvme0n1", "vda".
 disk       = "auto"
 
 [network]

@@ -89,6 +89,12 @@ Community Helper Scripts, рекомендованный пресет, пров�
   пересборки ISO — `devlab/build-dist.sh` → `dist/` → GitHub; смена
   источника — правка `build.toml` + пересборка ISO. В dist движок должен быть уже с
   подставленным `@KUMA_MONITORS_JS@` (это делает `devlab/wizard_dist.py`).
+- **Экран выбора диска в ISO**: `devlab/build-iso.sh` кладёт `devlab/firstboot/disk-picker.sh`
+  как `/selfhost-disk-picker.sh` и патчит `/init` в `/boot/initrd.img` (`devlab/patch-initrd.py`)
+  — обёртка вместо `proxmox-fetch-answer.real` показывает предупреждение/выбор диска на tty1
+  и ждёт Enter на «Продолжить» (без таймаута), затем подставляет `disk-list = ["<диск>"]`.
+  При смене версии PVE ISO проверить anchor в `/init` (сборка упадёт, если не найден).
+  Автотест обёртки — `python3 devlab/disk-picker-test.py`.
 
 ## Порядок работы
 
