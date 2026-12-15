@@ -87,7 +87,7 @@ Community Helper Scripts, рекомендованный пресет, пров�
 - **Консоль после установки**: при первой установке `selfhost-wizard-tui` занимает tty1
   (curses, русский интерфейс, шрифт `CyrSlav-Terminus32x16` с fallback), но НЕ включён в
   автозагрузку; после перезагрузки на tty1 штатный PVE login. Повторный запуск —
-  `start-install`/`samohosting-wizard`; на обычном PVE ставится `start-install.sh`
+  `start-samohosting`; на обычном PVE ставится `start-install.sh`
   (bootstrap с GitHub). Аварийный вход — `Ctrl+Alt+F2`..`F6` и SSH. Веб-заглушки на `:8000` нет.
 - **Доставка wizard/движка/каталога**: `build.toml [wizard]` задаёт `tui_url`, `engine_url`,
   `catalog_url` (`[catalog].presets_url` — пресеты). Хук вшивает fallback-копии и пишет URL-ы

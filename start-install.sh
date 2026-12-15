@@ -5,8 +5,7 @@
 # Использование:
 #   curl -fsSL https://raw.githubusercontent.com/samohosting-ru/samohosting-isov2/main/start-install.sh | bash
 #
-# После первого запуска wizard доступен командой `start-install`
-# (она же `samohosting-wizard`).
+# После первого запуска wizard доступен командой `start-samohosting`.
 set -euo pipefail
 
 REPO_RAW="${SELFHOST_REPO_RAW:-https://raw.githubusercontent.com/samohosting-ru/samohosting-isov2/main}"
@@ -42,12 +41,13 @@ echo "== загрузка wizard с GitHub =="
 fetch "$REPO_RAW/dist/wizard-tui.py"        "$DIR/wizard-tui.py"
 fetch "$REPO_RAW/dist/install-engine.py"    "$DIR/install.py"
 fetch "$REPO_RAW/dist/run-wizard.sh"        "$DIR/run-wizard.sh"
-fetch "$REPO_RAW/dist/samohosting-wizard.sh" /usr/local/bin/samohosting-wizard
+fetch "$REPO_RAW/dist/start-samohosting.sh" /usr/local/bin/start-samohosting
 fetch "$REPO_RAW/dist/presets.toml"         "$DIR/presets.toml"
 fetch "$REPO_RAW/dist/catalog.json"         "$STATE/catalog.json"
 chmod 755 "$DIR/wizard-tui.py" "$DIR/install.py" "$DIR/run-wizard.sh" \
-          /usr/local/bin/samohosting-wizard
-ln -sf samohosting-wizard /usr/local/bin/start-install
+          /usr/local/bin/start-samohosting
+# Убираем старые имена команды, если они остались от предыдущих версий.
+rm -f /usr/local/bin/start-install /usr/local/bin/samohosting-wizard
 
 write_if_missing() {
   [[ -f "$1" ]] || printf '%s\n' "$2" >"$1"
@@ -60,11 +60,10 @@ write_if_missing "$CFG/ip.base"     "200"
 DOMAIN="$(hostname -d 2>/dev/null || true)"
 [[ -n "$DOMAIN" ]] || DOMAIN="home.arpa"
 write_if_missing "$CFG/domain" "$DOMAIN"
-for f in "$CFG/presets.url" "$CFG/tui.url" "$CFG/engine.url" "$CFG/catalog.url" \
-         /usr/local/bin/samohosting-wizard; do
+for f in "$CFG/presets.url" "$CFG/tui.url" "$CFG/engine.url" "$CFG/catalog.url"; do
   chmod 644 "$f" 2>/dev/null || true
 done
-chmod 755 /usr/local/bin/samohosting-wizard
+chmod 755 /usr/local/bin/start-samohosting
 
 # Кириллический шрифт для консоли (если он есть в системе).
 FONT=/usr/share/consolefonts/CyrSlav-Terminus32x16.psf.gz
@@ -103,10 +102,10 @@ UNIT
 
 systemctl daemon-reload
 # Wizard не включаем в автозагрузку и НЕ запускаем здесь: пользователь сам
-# выполнит start-install в своём терминале (SSH/Web GUI Shell) и увидит TUI.
+# выполнит start-samohosting в своём терминале (SSH/Web GUI Shell) и увидит TUI.
 systemctl enable getty@tty1.service >/dev/null 2>&1 || true
 systemctl disable selfhost-wizard-tui.service >/dev/null 2>&1 || true
 
 echo
 echo "Wizard установлен."
-echo "Запуск из PVE shell: start-install  (или samohosting-wizard)"
+echo "Запуск из PVE shell: start-samohosting"

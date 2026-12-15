@@ -1,5 +1,5 @@
 #!/bin/bash
-# Запуск консольного wizard Proxmox Selfhosting Edition.
+# Запуск консольного wizard Proxmox Selfhosting Edition (команда start-samohosting).
 # В интерактивном терминале (SSH / Web GUI Shell) запускает TUI прямо в нём;
 # без терминала — через systemd-сервис на tty1.
 set -euo pipefail

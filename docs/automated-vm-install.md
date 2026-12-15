@@ -218,8 +218,8 @@ proxmox-auto-install-assistant prepare-iso proxmox-ve_9.2-1.iso \
 5. **запускает (не включает в автозагрузку)** `selfhost-wizard-tui.service` на tty1
    (веб-заглушки нет); юнит лежит в `/etc/systemd/system`, но symlink в
    `multi-user.target.wants` не создаётся. После перезагрузки wizard сам не стартует,
-   на tty1 возвращается штатный PVE-login; запустить снова — `start-install`
-   (синоним `samohosting-wizard`) из PVE shell. `ExecStart` —
+   на tty1 возвращается штатный PVE-login; запустить снова — `start-samohosting`
+    из PVE shell. `ExecStart` —
    `/opt/samohosting_installer/run-wizard.sh`: перед запуском TUI он пытается обновить
    `wizard-tui.py`, `install.py` и `catalog.json` по URL из `/etc/samohosting_installer/*.url`,
    проверяет Python-синтаксис и JSON, а при недоступности источника оставляет встроенные
@@ -261,7 +261,7 @@ catalog_url = "https://raw.githubusercontent.com/<org>/<repo>/<branch-or-sha>/ca
   (уже существующие локальные `.url` сохраняются — их можно поправить руками или удалить).
 - **Публикация файлов**: `bash devlab/build-dist.sh` собирает `dist/`
   (`wizard-tui.py`, `install-engine.py`, `catalog.json`, `presets.toml`,
-  `run-wizard.sh`, `samohosting-wizard.sh`). Движок в dist уже отрендерен (подставлен JS
+  `run-wizard.sh`, `start-samohosting.sh`). Движок в dist уже отрендерен (подставлен JS
   мониторов Uptime Kuma). Каталог `dist/` коммитится в ветку GitHub.
 - **Офлайн/недоступный GitHub**: launcher качает три файла параллельно, делает до двух попыток с короткими таймаутами
   (`--connect-timeout 3 --max-time 8`), затем TUI стартует на встроенных копиях.
@@ -275,7 +275,7 @@ catalog_url = "https://raw.githubusercontent.com/<org>/<repo>/<branch-or-sha>/ca
 После перезагрузки на tty1 — штатный PVE-login. Повторный запуск wizard из PVE shell:
 
 ```bash
-start-install            # или samohosting-wizard
+start-samohosting
 ```
 
 На хосте PVE, установленном из обычного ISO Proxmox (без нашего ISO), wizard можно
@@ -287,8 +287,8 @@ curl -fsSL https://raw.githubusercontent.com/samohosting-ru/samohosting-isov2/ma
 
 Скрипт скачивает `wizard-tui.py`, `install.py`, `run-wizard.sh`, каталог/пресеты
 из GitHub `dist/`, создаёт `/etc/samohosting_installer/*.url`, юнит и команду
-`start-install`; сервис не включается в автозагрузку и не запускается автоматически.
-Команда `start-install` в интерактивном терминале (SSH / Web GUI Shell) запускает TUI
+`start-samohosting`; сервис не включается в автозагрузку и не запускается автоматически.
+Команда `start-samohosting` в интерактивном терминале (SSH / Web GUI Shell) запускает TUI
 прямо в этом терминале (а если установка уже идёт — сразу открывает экран прогресса);
 без tty (из скриптов) — через сервис на tty1. Аварийный вход: `Ctrl+Alt+F2`…`F6`
 и SSH.

@@ -26,7 +26,7 @@ def main() -> int:
     parser.add_argument("--engine", default=str(ROOT / "devlab/firstboot/install-engine.py"))
     parser.add_argument("--tui", default=str(ROOT / "devlab/firstboot/wizard-tui.py"))
     parser.add_argument("--launcher", default=str(ROOT / "devlab/firstboot/run-wizard.sh"))
-    parser.add_argument("--wizard-cmd", default=str(ROOT / "devlab/firstboot/samohosting-wizard.sh"))
+    parser.add_argument("--wizard-cmd", default=str(ROOT / "devlab/firstboot/start-samohosting.sh"))
     parser.add_argument("--tui-url", default="")
     parser.add_argument("--engine-url", default="")
     parser.add_argument("--catalog-url", default="")

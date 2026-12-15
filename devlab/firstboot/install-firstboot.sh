@@ -201,15 +201,15 @@ ExecStartPost=/bin/sh -c 'chvt 1 2>/dev/null || true'
 WantedBy=multi-user.target
 UNIT
 
-cat >/usr/local/bin/samohosting-wizard <<'WIZCMD'
+cat >/usr/local/bin/start-samohosting <<'WIZCMD'
 @WIZARD_CMD_SH@
 WIZCMD
-chmod 755 /usr/local/bin/samohosting-wizard
-ln -sf samohosting-wizard /usr/local/bin/start-install
+chmod 755 /usr/local/bin/start-samohosting
+rm -f /usr/local/bin/start-install /usr/local/bin/samohosting-wizard
 
 systemctl daemon-reload
 # Штатный вход на tty1 остаётся; wizard не включаем в автозагрузку — он
-# запускается только здесь, при первой установке, или вручную: start-install.
+# запускается только здесь, при первой установке, или вручную: start-samohosting.
 systemctl enable getty@tty1.service >/dev/null 2>&1 || true
 systemctl disable selfhost-wizard-tui.service >/dev/null 2>&1 || true
 systemctl start selfhost-wizard-tui.service

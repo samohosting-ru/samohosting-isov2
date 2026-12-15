@@ -5,7 +5,7 @@
 # [catalog].presets_url. Содержимое dist-каталога можно класть в корень
 # ветки GitHub как есть:
 #   wizard-tui.py, install-engine.py, catalog.json, presets.toml,
-#   run-wizard.sh, samohosting-wizard.sh
+#   run-wizard.sh, start-samohosting.sh
 #
 # По умолчанию результат кладётся в dist/ в корне репозитория (он публикуется
 # в GitHub и на него указывают URL-ы из build.toml).
@@ -38,9 +38,9 @@ PY
 cp "${ROOT_DIR}/catalog/snapshot/catalog.json" "${OUT}/catalog.json"
 cp "${ROOT_DIR}/catalog/presets.toml" "${OUT}/presets.toml"
 cp "${ROOT_DIR}/devlab/firstboot/run-wizard.sh" "${OUT}/run-wizard.sh"
-cp "${ROOT_DIR}/devlab/firstboot/samohosting-wizard.sh" "${OUT}/samohosting-wizard.sh"
+cp "${ROOT_DIR}/devlab/firstboot/start-samohosting.sh" "${OUT}/start-samohosting.sh"
 chmod +x "${OUT}/wizard-tui.py" "${OUT}/install-engine.py" \
-         "${OUT}/run-wizard.sh" "${OUT}/samohosting-wizard.sh"
+         "${OUT}/run-wizard.sh" "${OUT}/start-samohosting.sh"
 
 # Проверки: синтаксис, валидный JSON, никаких нераскрытых плейсхолдеров.
 rm -rf "${OUT}/__pycache__"
@@ -52,7 +52,7 @@ json.load(open(out / "catalog.json", encoding="utf-8"))
 for name in ("wizard-tui.py", "install-engine.py"):
     text = (out / name).read_text()
     ast.parse(text, filename=name)
-for name in ("run-wizard.sh", "samohosting-wizard.sh"):
+for name in ("run-wizard.sh", "start-samohosting.sh"):
     if not (out / name).is_file():
         raise SystemExit(f"{name}: отсутствует в dist")
     for marker in ("@KUMA_MONITORS_JS@", "@PRESETS_URL@"):
