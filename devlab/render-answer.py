@@ -77,11 +77,28 @@ def main() -> int:
     if not storage.get("disk"):
         raise SystemExit("storage.disk обязателен на этом этапе (auto появится позже)")
 
-    if network["mode"] != "static":
-        raise SystemExit("пока поддерживается только network.mode = 'static'")
+    mode = str(network.get("mode", "dhcp")).lower()
+    if mode not in {"dhcp", "static"}:
+        raise SystemExit(f"неизвестный network.mode: {mode!r} (ожидается dhcp или static)")
 
     fqdn = f"{identity['hostname']}.{identity['domain']}"
     dns = network.get("dns") or []
+
+    if mode == "dhcp":
+        network_lines = [
+            'source = "from-dhcp"',
+        ]
+    else:
+        for key in ("cidr", "gateway", "dns", "mac"):
+            if not network.get(key):
+                raise SystemExit(f"network.mode='static': обязателен ключ network.{key}")
+        network_lines = [
+            'source = "from-answer"',
+            f"cidr = {toml_str(network['cidr'])}",
+            f"gateway = {toml_str(network['gateway'])}",
+            *[f"dns = {toml_str(d)}" for d in dns[:1]],
+            f"filter.ID_NET_NAME_MAC = {toml_str(mac_filter(network['mac']))}",
+        ]
 
     lines = [
         "# Сгенерировано devlab/render-answer.py из build.toml — руками не править.",
@@ -99,11 +116,7 @@ def main() -> int:
         "]",
         "",
         "[network]",
-        'source = "from-answer"',
-        f"cidr = {toml_str(network['cidr'])}",
-        f"gateway = {toml_str(network['gateway'])}",
-        *[f"dns = {toml_str(d)}" for d in dns[:1]],
-        f"filter.ID_NET_NAME_MAC = {toml_str(mac_filter(network['mac']))}",
+        *network_lines,
         "",
         "[disk-setup]",
         f"filesystem = {toml_str(storage['filesystem'])}",

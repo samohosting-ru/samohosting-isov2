@@ -17,12 +17,13 @@ qm rollback "$VMID" golden
 qm start "$VMID"
 
 for ((i = 0; i < SSH_TIMEOUT; i += 2)); do
-  if ssh -i "$SSH_KEY" -o BatchMode=yes -o StrictHostKeyChecking=no \
-       -o UserKnownHostsFile=/dev/null -o ConnectTimeout=3 \
-       "root@$LAB_IP" true 2>/dev/null; then
-    echo "VM $VMID на golden, SSH доступен"
+  if [[ -n "${LAB_IP:-}" ]] && ssh -i "$SSH_KEY" -o BatchMode=yes \
+       -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+       -o ConnectTimeout=3 "root@$LAB_IP" true 2>/dev/null; then
+    echo "VM $VMID на golden, SSH доступен (${LAB_IP})"
     exit 0
   fi
+  find_lab_ip >/dev/null 2>&1 || true
   sleep 2
 done
 

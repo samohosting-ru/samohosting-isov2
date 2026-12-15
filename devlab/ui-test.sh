@@ -45,6 +45,8 @@ check_state() { # field expected label
   fi
 }
 
+ensure_lab_ip || { echo "не нашёл лабораторную VM ($LAB_FQDN, MAC $LAB_MAC)" >&2; exit 1; }
+
 echo "== подготовка =="
 ssh_lab 'systemctl restart selfhost-wizard-tui' >/dev/null
 if ! wait_state screen main 20; then

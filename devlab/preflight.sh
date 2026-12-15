@@ -33,12 +33,6 @@ else
   ok "VMID $VMID свободен"
 fi
 
-if ping -c1 -W1 "$LAB_IP" >/dev/null 2>&1; then
-  bad "$LAB_IP уже отвечает — выбери другой адрес в build.toml"
-else
-  ok "$LAB_IP свободен"
-fi
-
 # MAC в ARP может висеть STALE после удаления VM — это не конфликт.
 # Проверяем, что MAC не занят другой VM на этом хосте.
 conflict=""
@@ -49,11 +43,11 @@ for id in $(qm list | awk 'NR>1 {print $1}'); do
   fi
 done
 if [[ -n "$conflict" ]]; then
-  bad "MAC $LAB_MAC занят VM $conflict"
+  bad "лабораторный MAC $LAB_MAC занят VM $conflict"
 else
-  ok "MAC $LAB_MAC не занят другими VM"
+  ok "лабораторный MAC $LAB_MAC не занят другими VM"
 fi
 
-info "FQDN: $LAB_FQDN, диск: $VM_DISK_GB GB на $VM_STORAGE, бридж: $BRIDGE"
+info "FQDN: $LAB_FQDN, сеть: DHCP, диск: $VM_DISK_GB GB на $VM_STORAGE, бридж: $BRIDGE"
 echo "== итог: $PASS ok, $FAIL fail =="
 [[ $FAIL -eq 0 ]]

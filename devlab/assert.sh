@@ -14,21 +14,24 @@ ssh_lab() {
       "root@$LAB_IP" "$@"
 }
 
-echo "== ждём SSH на $LAB_IP (до ${SSH_TIMEOUT}s) =="
+echo "== ищем VM по MAC $LAB_MAC и ждём SSH (до ${SSH_TIMEOUT}s) =="
 reachable=0
 for ((i = 0; i < SSH_TIMEOUT; i += 5)); do
-  if out="$(ssh_lab 'hostname -f' 2>/dev/null)"; then
-    if [[ "$out" == "$LAB_FQDN" ]]; then
-      reachable=1
-      break
+  find_lab_ip >/dev/null 2>&1 || true
+  if [[ -n "${LAB_IP:-}" ]]; then
+    if out="$(ssh_lab 'hostname -f' 2>/dev/null)"; then
+      if [[ "$out" == "$LAB_FQDN" ]]; then
+        reachable=1
+        break
+      fi
+      echo "  отвечает чужой хост: $out"
     fi
-    echo "  отвечает чужой хост: $out"
   fi
   sleep 5
 done
 
 if (( reachable )); then
-  add ssh ok "ssh root@$LAB_IP, hostname совпал"
+  add ssh ok "ssh root@${LAB_IP:-?}, hostname совпал (DHCP)"
 else
   add ssh fail "SSH не поднялся за ${SSH_TIMEOUT}s"
 fi

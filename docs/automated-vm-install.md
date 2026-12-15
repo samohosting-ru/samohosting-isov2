@@ -102,9 +102,12 @@ STALE и конфликтом не считаются). Любой FAIL — вы
   Осознанное упрощение лаборатории: пересборка не меняет доступ. ISO с фиксированным
   паролем считается чувствительным артефактом; для релиза в `build.toml` ставится `generate`
   (однократная генерация в `devlab/out/root-password`, 0600).
-- `network.source = "from-answer"` + `filter.ID_NET_NAME_MAC` — статический адрес
-  из пула нагрузок (`.200–.250`), привязка к MAC. Так адрес детерминирован, и ассерты
-  не зависят от DHCP-сервера. DHCP-режим — отдельный пункт матрицы, не первый прогон.
+- `network.source = "from-dhcp"` (`[network].mode = "dhcp"`) — адрес, шлюз и DNS
+  установленная Proxmox VE получает по DHCP от роутера, как при обычной автоустановке;
+  IP и MAC хоста в ISO/answer не вшиваются. Для лаборатории MAC виртуальной VM всё равно
+  фиксируется в `devlab/config.sh` (это не попадает в ISO) — по нему `devlab/find-lab-ip.py`
+  находит выданный DHCP-адрес в ARP-таблице моста. Режим `static` в `render-answer.py`
+  остаётся поддержанным (`cidr`, `gateway`, `dns`, `mac` + `filter.ID_NET_NAME_MAC`).
 - `disk-setup.filesystem = "ext4"`, `disk-list = ["sda"]` — virtio-scsi даёт ровно один
   диск `sda`. ZFS отложен: внутри VM он медленный и добавляет переменных.
 - `[first-boot] source = "from-iso"`, `ordering = "fully-up"` — хук запускается, когда
@@ -129,8 +132,9 @@ proxmox-auto-install-assistant prepare-iso proxmox-ve_9.2-1.iso \
 ### 5.5 VM
 
 `qm create` с параметрами: OVMF (`pre-enrolled-keys=0`), virtio-scsi-single, 40 GB на
-`local-lvm`, 16 GB RAM (нижний порог тренировки), 12 ядер, `--cpu host`, фиксированный MAC,
-последовательная консоль и QEMU agent. Загрузка — `order=ide2`.
+`local-lvm`, 16 GB RAM (нижний порог тренировки), 12 ядер, `--cpu host`, фиксированный MAC
+лабораторной VM (только для devlab, в ISO не входит), последовательная консоль и QEMU agent.
+Загрузка — `order=ide2`.
 
 Про ядра: на время установки 4 и 12 ядер дают одинаковые 127 с (dpkg распаковывает пакеты
 почти линейно и упирается в диск), но 12 vCPU оставлены как запас для S3+, где параллельно
@@ -215,8 +219,10 @@ catalog_url = "https://raw.githubusercontent.com/<org>/<repo>/<branch-or-sha>/ca
 
 ### 5.8 Ассерты
 
-`assert.sh` ждёт SSH (не дольше 5 минут), причём сверяет `hostname -f` с ожидаемым FQDN —
-чтобы не принять за нашу VM чужой хост на том же адресе. Отдельно ждёт firstboot-хук
+`assert.sh` ищет VM в сети по MAC (ARP-скан через `devlab/find-lab-ip.py`), затем ждёт SSH
+(не дольше 5 минут) и сверяет `hostname -f` с ожидаемым FQDN — чтобы не принять за нашу VM
+чужой хост. Найденный DHCP-адрес кэшируется в `devlab/out/lab-ip`; `reset.sh`, `push.sh`
+и `ui-test.sh` используют его, а при смене адреса находят заново. Отдельно ждёт firstboot-хук
 (маркер, до 3 минут): `fully-up` наступает **позже** SSH, и без этого
 ожидания проверки гоняются раньше, чем сервис успел стартовать. Затем проверки:
 
@@ -232,7 +238,7 @@ catalog_url = "https://raw.githubusercontent.com/<org>/<repo>/<branch-or-sha>/ca
 | `pve_storage` | `local-lvm` в статусе `active` |
 | `root_fs` | `df /` отвечает |
 | `boot_order` | `boot: order=scsi0` (а не ISO) |
-| `vm_mac` | MAC в конфиге VM совпадает с `build.toml` |
+| `vm_mac` | MAC в конфиге VM совпадает с лабораторным MAC из `devlab/config.sh` |
 
 Результат — `devlab/out/evidence.json`: время, VMID, IP, FQDN, список проверок, путь
 к скриншоту. Скриншоты: `install-progress` (середина установки), `after-boot` (консоль
@@ -244,7 +250,7 @@ catalog_url = "https://raw.githubusercontent.com/<org>/<repo>/<branch-or-sha>/ca
 ```bash
 qm terminal 900                     # консоль VM (Ctrl+O)
 qm config 900                       # диск, сеть, boot order
-ssh -i devlab/keys/devlab_ed25519 root@192.168.1.240
+ssh -i devlab/keys/devlab_ed25519 root@"$(cat devlab/out/lab-ip)"
   cat /root/selfhost-firstboot.report
   systemctl status selfhost-wizard-tui
 ```
@@ -271,8 +277,8 @@ JSON, словари или сервер — Python. `render-answer.py` — пе
 |---|---|---|
 | VM долго `running`, потом таймаут | установщик показал ошибку и ждёт | скриншот `install-failed`, `qm terminal 900` |
 | `reboot-mode` не сработал, VM перезагрузилась в установщик | в answer нет `power-off` | `inspect-iso`, `devlab/out/answer.toml` |
-| SSH не поднимается | фильтр NIC не совпал, IP занят, сеть VM не сконфигурирована | `qm terminal`, `ip a` в консоли, `ping 192.168.1.240` |
-| «отвечает чужой хост» | адрес занят другой машиной | выбрать свободный `cidr` в `build.toml` |
+| SSH не поднимается | DHCP не выдал адрес, VM не в сети, MAC не совпал с лабораторным | `qm terminal`, `ip a` в консоли, `python3 devlab/find-lab-ip.py --mac "$LAB_MAC" --bridge vmbr0` |
+| «отвечает чужой хост» | старый адрес из кэша занят другим устройством | удалить `devlab/out/lab-ip`, перезапустить `find-lab-ip.py` |
 | маркера firstboot нет | хук не включён/не выполнился | `journalctl -u proxmox-first-boot`, `/var/log/selfhost-firstboot.log` |
 
 | `prepare-iso` падает на validate | разошлась схема answer | вывод `validate-answer`, версия ассистента |

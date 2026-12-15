@@ -439,7 +439,7 @@ def pool_base_last() -> int:
         raw = Path(IP_BASE_FILE).read_text().strip()
     except OSError:
         raw = os.environ.get("SELFHOST_IP_BASE", "").strip()
-    match = re.search(r"\.(\d+)$", raw)
+    match = re.search(r"(?:^|\.)(\d+)$", raw)
     return int(match.group(1)) if match else 200
 
 

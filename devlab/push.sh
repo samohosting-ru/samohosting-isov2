@@ -17,6 +17,7 @@ SRC="${SRC%/}/"
 
 SSH_OPTS=(-i "$SSH_KEY" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
 
+ensure_lab_ip || { echo "не нашёл лабораторную VM ($LAB_FQDN, MAC $LAB_MAC)" >&2; exit 1; }
 echo "sync $SRC → $LAB_IP:$DEST"
 ssh "${SSH_OPTS[@]}" "root@$LAB_IP" "mkdir -p '$(dirname "$DEST")'"
 rsync -az --delete -e "ssh ${SSH_OPTS[*]}" "$SRC" "root@${LAB_IP}:${DEST}/"
