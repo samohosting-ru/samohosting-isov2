@@ -1864,6 +1864,7 @@ def rewrite_sections(sections, urls_by_app, urls_by_port, host_ip):
 
 def configure_dashy(dashy_ctid: int, containers: dict, host_ip: str,
                    catalog: dict | None = None) -> str:
+    import yaml
     doc = fetch_dashboard_conf()
     if not doc:
         return "конфиг дашборда не загружен"
@@ -1981,7 +1982,6 @@ def configure_dashy(dashy_ctid: int, containers: dict, host_ip: str,
             "items": extra,
         })
 
-    import yaml
     rendered = yaml.safe_dump(doc, allow_unicode=True, sort_keys=False)
     tmp = STATE_DIR / "dashy-conf.yml"
     tmp.write_text(rendered)
