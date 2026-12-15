@@ -685,6 +685,9 @@ def helper_env() -> dict:
     env = os.environ.copy()
     path = env.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
     env["PATH"] = f"{HELPER_BIN_DIR}:{path}"
+    # Штатный ответ community-scripts/core на запрос запуска внешнего
+    # установщика (Pi-hole, npm и т.п.): иначе helper ждёт ввод в stdin.
+    env["var_external_installer"] = "yes"
     return env
 
 
@@ -932,7 +935,7 @@ def run_addon(app: str, ctid: int, ref: str, log_path: Path,
     url = f"{RAW_BASE}/{ref}/tools/addon/{app}.sh"
     if progress_cb:
         progress_cb(55, "установка Docker и addon")
-    env = os.environ.copy()
+    env = helper_env()
     proxy_env(env)
     if PROXY_ENV_URL:
         configure_docker_proxy(ctid, restart=True)
@@ -1422,6 +1425,7 @@ def run_install(app_id: str, ctid: int, res: dict, ref: str, log_path: Path,
                     ["bash", "-c",
                      f'curl -fsSL {script} -o /tmp/selfhost-{app_id}.sh && '
                      f'bash /tmp/selfhost-{app_id}.sh default'],
+                    input="y\ny\ny\n", text=True,
                     env=env, stdout=log, stderr=subprocess.STDOUT,
                     timeout=INSTALL_TIMEOUT,
                 )
