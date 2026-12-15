@@ -1696,19 +1696,79 @@ def credential_entries(creds: dict, containers: dict | None = None,
     return entries
 
 
-def fetch_dashboard_conf() -> dict | None:
-    tmp = STATE_DIR / "dashboard-conf.yml"
+def fetch_dashboard_yaml(url: str, dest: Path) -> dict | None:
+    """Скачивает YAML конфига Dashy (с учётом прокси движка)."""
     try:
+        env = os.environ.copy()
+        proxy_env(env)
+        dest.parent.mkdir(parents=True, exist_ok=True)
         result = subprocess.run(
-            ["curl", "-fsSL", "--max-time", "25", DASHBOARD_CONF_URL, "-o", str(tmp)],
-            capture_output=True, text=True, timeout=30,
+            ["curl", "-fsSL", "--max-time", "25", url, "-o", str(dest)],
+            capture_output=True, text=True, timeout=30, env=env,
         )
         if result.returncode != 0:
             return None
         import yaml
-        return yaml.safe_load(tmp.read_text())
+        return yaml.safe_load(dest.read_text())
     except Exception:
         return None
+
+
+def fetch_dashboard_conf() -> dict | None:
+    return fetch_dashboard_yaml(DASHBOARD_CONF_URL, STATE_DIR / "dashboard-conf.yml")
+
+
+def dashboard_page_url(path: str) -> str | None:
+    """URL файла дополнительной страницы Dashy (pages[].path).
+
+    Локальные пути (/conf2.yml, conf2.yml) лежат рядом с dashboard-conf.yml
+    в том же репозитории; полные http(s)-URL оставляем как есть.
+    """
+    path = str(path or "").strip()
+    if not path:
+        return None
+    if path.startswith(("http://", "https://")):
+        return path
+    base = DASHBOARD_CONF_URL.rsplit("/", 1)[0]
+    return base + "/" + path.lstrip("/")
+
+
+def rewrite_dashboard_labels(doc: dict, nextexplorer_url: str | None) -> None:
+    """Косметические переименования пунктов шаблона (например File Browser → nextExplorer)."""
+    if not nextexplorer_url:
+        return
+    for section in doc.get("sections") or []:
+        for key in ("items", "filteredItems"):
+            for item in section.get(key) or []:
+                if item.get("url") == nextexplorer_url:
+                    item["title"] = "nextExplorer"
+                    item["description"] = \
+                        "файловый менеджер с доступом к общей папке"
+                    item["icon"] = "https://cdn.jsdelivr.net/gh/" \
+                        "walkxcode/dashboard-icons/png/nextexplorer.png"
+
+
+def push_dashy_file(dashy_ctid: int, local_path: Path, remote_name: str) -> bool:
+    """Кладёт файл в /opt/dashy/user-data/<remote_name> (с запасным путём)."""
+    content = local_path.read_text(encoding="utf-8")
+    target = f"/opt/dashy/user-data/{remote_name}"
+    pct_exec(dashy_ctid, "mkdir", "-p", "/opt/dashy/user-data", timeout=10)
+    for attempt in range(10):
+        result = subprocess.run(
+            ["pct", "push", str(dashy_ctid), str(local_path), target],
+            capture_output=True, text=True,
+        )
+        if result.returncode == 0:
+            return True
+        fallback = subprocess.run(
+            ["pct", "exec", str(dashy_ctid), "--", "sh", "-c",
+             f"cat > {target}"],
+            input=content, capture_output=True, text=True,
+        )
+        if fallback.returncode == 0:
+            return True
+        time.sleep(3)
+    return False
 
 
 RUNTIPI_PORT_SLUGS = {1001: "filebrowser-quantum"}
@@ -1830,16 +1890,41 @@ def configure_dashy(dashy_ctid: int, containers: dict, host_ip: str,
 
     # Пункт «Веб-файл браузер» из шаблона — теперь nextExplorer.
     nextexplorer_url = urls_by_app.get("nextexplorer")
-    if nextexplorer_url:
-        for section in doc.get("sections") or []:
-            for key in ("items", "filteredItems"):
-                for item in section.get(key) or []:
-                    if item.get("url") == nextexplorer_url:
-                        item["title"] = "nextExplorer"
-                        item["description"] = \
-                            "файловый менеджер с доступом к общей папке"
-                        item["icon"] = "https://cdn.jsdelivr.net/gh/" \
-                            "walkxcode/dashboard-icons/png/nextexplorer.png"
+    rewrite_dashboard_labels(doc, nextexplorer_url)
+
+    # Дополнительные страницы Dashy (pages[].path, например /conf2.yml):
+    # забираем из того же каталога репозитория, переписываем localhost-ссылки
+    # и кладём рядом с conf.yml в /opt/dashy/user-data/.
+    page_files = []      # (имя файла в user-data, локальный путь)
+    page_docs = []
+    warnings = []
+    pages_dir = STATE_DIR / "dashy-pages"
+    seen_pages = set()
+    for page in doc.get("pages") or []:
+        if not isinstance(page, dict):
+            continue
+        path = str(page.get("path") or "").strip()
+        if not path or path.startswith(("http://", "https://")):
+            continue
+        url = dashboard_page_url(path)
+        if not url:
+            continue
+        filename = os.path.basename(url.split("?", 1)[0].split("#", 1)[0])
+        if not filename or filename in seen_pages:
+            continue
+        seen_pages.add(filename)
+        local = pages_dir / filename
+        page_doc = fetch_dashboard_yaml(url, local)
+        if not isinstance(page_doc, dict):
+            warnings.append(f"страница {path} не загружена")
+            continue
+        page_doc["sections"] = rewrite_sections(
+            page_doc.get("sections"), urls_by_app, urls_by_port, host_ip)
+        rewrite_dashboard_labels(page_doc, nextexplorer_url)
+        local.write_text(yaml.safe_dump(page_doc, allow_unicode=True,
+                                        sort_keys=False), encoding="utf-8")
+        page_files.append((filename, local))
+        page_docs.append(page_doc)
 
     # Ссылки на установленные приложения, которых нет в шаблоне.
     used = set()
@@ -1901,37 +1986,26 @@ def configure_dashy(dashy_ctid: int, containers: dict, host_ip: str,
     tmp = STATE_DIR / "dashy-conf.yml"
     tmp.write_text(rendered)
 
-    content = tmp.read_text(encoding="utf-8")
-    pushed = False
-    for attempt in range(10):
-        pct_exec(dashy_ctid, "mkdir", "-p", "/opt/dashy/user-data", timeout=10)
-        result = subprocess.run(
-            ["pct", "push", str(dashy_ctid), str(tmp), "/opt/dashy/user-data/conf.yml"],
-            capture_output=True, text=True,
-        )
-        if result.returncode == 0:
-            pushed = True
-            break
-        # Запасной путь: записать файл через stdin, если pct push не сработал.
-        fallback = subprocess.run(
-            ["pct", "exec", str(dashy_ctid), "--", "sh", "-c",
-             "cat > /opt/dashy/user-data/conf.yml"],
-            input=content, capture_output=True, text=True,
-        )
-        if fallback.returncode == 0:
-            pushed = True
-            break
-        time.sleep(3)
-    if not pushed:
+    if not push_dashy_file(dashy_ctid, tmp, "conf.yml"):
         return "не удалось записать конфиг дашборда"
+    pushed_pages = 0
+    for filename, local in page_files:
+        if push_dashy_file(dashy_ctid, local, filename):
+            pushed_pages += 1
+        else:
+            warnings.append(f"не удалось записать {filename}")
     pct_exec(dashy_ctid, "systemctl", "restart", "dashy")
     links = sum(len(section.get("items") or []) + len(section.get("filteredItems") or [])
                 for section in doc.get("sections") or [])
-    for page in doc.get("pages") or []:
-        if isinstance(page, dict):
-            links += sum(len(section.get("items") or [])
-                         for section in page.get("sections") or [])
-    return f"дашборд настроен: {links} ссылок"
+    for page in page_docs:
+        links += sum(len(section.get("items") or []) + len(section.get("filteredItems") or [])
+                     for section in page.get("sections") or [])
+    msg = f"дашборд настроен: {links} ссылок"
+    if pushed_pages:
+        msg += f", страниц: {pushed_pages}"
+    if warnings:
+        msg += "; " + "; ".join(warnings)
+    return msg
 
 
 # --- main -------------------------------------------------------------------
