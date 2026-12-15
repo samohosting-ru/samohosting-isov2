@@ -311,5 +311,8 @@ bash devlab/install-matrix.sh --app jellyfin
   Установка проверена на свежей VM после cold install с DHCP и экраном выбора диска.
 - L4: зелёный: `devlab/run.sh --force` — установка PVE из ISO 142–143 с, подтверждение
   диска автоматически, 12/12 ассертов (SSH по DHCP, firstboot, TUI, сеть).
+- Прокси: полный E2E с HTTP-прокси, введённым через экран TUI (P → URL → сохранён
+  `/etc/samohosting_installer/proxy.url` 0600) — 8/8 сервисов, прокси-лог подтверждает
+  трафик apt/GitHub/Docker Hub; ранее проверен SOCKS5-прокси.
 - Доставка с GitHub: проверена живой загрузкой с GitHub raw + локальным HTTP-сервером
   (обновление TUI/движка/каталога, fallback на встроенные копии при недоступном URL).

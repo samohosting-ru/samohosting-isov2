@@ -76,6 +76,14 @@ socks5h://10.0.0.5:1080
    мост privoxy для SOCKS5; перезапуск `docker`.
 2. `~/.docker/config.json` для клиентских `docker pull`.
 
+Реализовано в `install-engine.py`: `configure_docker_proxy()` аккуратно сливает
+`proxies` в существующий `daemon.json` (сохраняя `log-driver`), ждёт готовности
+Docker после restart, а после установки addon/приложения `cleanup_proxy_in_container()`
+убирает `proxies` и перезапускает Docker. Проверено полным E2E с HTTP-прокси
+(`http://…`), введённым через TUI (клавиша P): 8/8 сервисов, в логе прокси видны
+запросы к `deb.debian.org`, `download.proxmox.com`, `registry-1.docker.io`,
+`auth.docker.io`, `raw.githubusercontent.com`.
+
 ## 5. Ограничения и честность
 
 - **SOCKS5 без моста** работает для `curl`/`git`/`wget` (переменные окружения),
