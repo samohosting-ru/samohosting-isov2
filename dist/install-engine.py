@@ -1,0 +1,2123 @@
+#!/usr/bin/env python3
+"""Минимальный движок установки набора через Community Helper Scripts.
+
+Особенности:
+  * приложения ставятся последовательно, дашборды (dashy/homepage/homarr) — последними;
+  * ошибка одного не прерывает остальные;
+  * повторный запуск пропускает уже созданные контейнеры;
+  * после установки Dashy конфиг дашборда берётся из репозитория samohosting
+    и ссылки подставляются на реальные IP контейнеров.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+STATE_DIR = Path("/var/lib/samohosting_installer")
+STATE_FILE = STATE_DIR / "install-state.json"
+LOG_DIR = STATE_DIR / "logs"
+CONTAINERS_FILE = STATE_DIR / "containers.json"
+CATALOG_FILE = STATE_DIR / "catalog.json"
+RAW_BASE = "https://raw.githubusercontent.com/community-scripts/ProxmoxVE"
+DASHBOARD_CONF_URL = os.environ.get(
+    "SELFHOST_DASHBOARD_CONF",
+    "https://raw.githubusercontent.com/samohosting-ru/samohosting-scripts/"
+    "ru_dev/dashboard-config/conf.yml",
+)
+DASHBOARD_APPS = {"dashy", "homepage", "homarr"}
+APP_PORTS = {
+    "adguard": 3000,
+    "uptimekuma": 3001,
+    "jellyfin": 8096,
+    "runtipi": 80,
+    "dockge": 5001,
+    "qbittorrent": 8090,
+    "dashy": 4000,
+    "immich": 2283,
+    "homepage": 3000,
+    "homarr": 7575,
+    "nextexplorer": 3000,
+}
+CTID_START, CTID_END = 200, 250
+
+# Общая папка: каталог на хосте PVE и точки монтирования в LXC.
+UPTIME_KUMA_JS = r"""#!/usr/bin/env node
+/* Настройка Uptime Kuma через её socket.io API (версия 2.x).
+ * Payload: JSON в stdin {url, username, password, monitors:[...]}.
+ * Идемпотентно: уже существующие проверки (по URL или host:port) не дублируются.
+ */
+const { readFileSync } = require("fs");
+const { io } = require("/opt/uptime-kuma/node_modules/socket.io-client");
+
+const cfg = JSON.parse(readFileSync(0, "utf8"));
+const url = cfg.url || "http://127.0.0.1:3001";
+
+function call(socket, event, ...args) {
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`${event}: таймаут`)), 20000);
+        socket.emit(event, ...args, (res) => {
+            clearTimeout(timer);
+            resolve(res);
+        });
+    });
+}
+
+function keyOf(monitor) {
+    if (monitor.type === "http" || monitor.type === "keyword") {
+        return `http:${monitor.url || ""}`;
+    }
+    return `net:${monitor.hostname || ""}:${monitor.port || ""}`;
+}
+
+(async () => {
+    const socket = io(url, {
+        transports: ["polling"],
+        reconnection: false,
+        timeout: 15000,
+    });
+    await new Promise((resolve, reject) => {
+        socket.once("connect", resolve);
+        socket.once("connect_error", reject);
+    });
+
+    try {
+        const needSetup = await call(socket, "needSetup");
+        if (needSetup === true) {
+            const res = await call(socket, "setup", cfg.username, cfg.password);
+            if (!res.ok) throw new Error(`setup: ${res.msg}`);
+        }
+        const login = await call(socket, "login", {
+            username: cfg.username,
+            password: cfg.password,
+            token: "",
+        });
+        if (!login.ok) throw new Error(`login: ${login.msg}`);
+
+        const monitorsPromise = new Promise((resolve) => {
+            const timer = setTimeout(() => resolve([]), 5000);
+            socket.once("monitorList", (list) => {
+                clearTimeout(timer);
+                resolve(Object.values(list || {}));
+            });
+        });
+        await call(socket, "getMonitorList");
+        const monitors = await monitorsPromise;
+
+        const existing = new Set(monitors.map(keyOf));
+        const added = [];
+        for (const monitor of cfg.monitors) {
+            const key = keyOf(monitor);
+            if (existing.has(key)) continue;
+            const res = await call(socket, "add", monitor);
+            if (!res.ok) throw new Error(`add ${monitor.name}: ${res.msg}`);
+            existing.add(key);
+            added.push(monitor.name);
+        }
+        process.stdout.write(JSON.stringify({ ok: true, added, total: cfg.monitors.length }));
+    } finally {
+        socket.close();
+    }
+})().catch((err) => {
+    process.stderr.write(String(err.message || err) + "\n");
+    process.exit(1);
+});"""
+
+IP_BASE_FILE = "/etc/samohosting_installer/ip.base"
+DOMAIN_FILE = "/etc/samohosting_installer/domain"
+CREDENTIALS_HOST_DIR = Path("/mnt/credentials")
+CREDENTIALS_PUBLIC_TXT = CREDENTIALS_HOST_DIR / "credentials.txt"
+SHARE_HOST_PATH = "/mnt/smb_share"
+SHARE_APPS = {"runtipi", "dockge", "qbittorrent", "nextexplorer", "samba"}
+SAMBA_STACK_DIR = "/opt/stacks/samba"          # DOCKGE_STACKS_DIR в addon-контейнере
+SAMBA_IMAGE = "dockerhub.timeweb.cloud/dperson/samba"
+INSTALL_TIMEOUT = int(os.environ.get("SELFHOST_INSTALL_TIMEOUT", "1800"))
+STATE_LOCK = threading.RLock()
+DATA_LOCK = threading.RLock()
+JSON_LOCK = threading.RLock()
+
+PROGRESS_MARKERS = [
+    ("completed successfully", 97, "завершение"),
+    ("setup has been successfully initialized", 97, "завершение"),
+    ("creating service", 92, "настройка сервиса"),
+    ("docker compose", 88, "запуск контейнеров"),
+    ("pulling", 84, "загрузка образов"),
+    ("installing machine-learning", 86, "машинное обучение"),
+    ("uv sync", 87, "машинное обучение"),
+    ("pnpm", 78, "сборка приложения"),
+    ("building", 82, "сборка приложения"),
+    ("setup nodejs", 72, "установка Node.js"),
+    ("installing ", 60, "установка приложения"),
+    ("installing dependencies", 35, "зависимости"),
+    ("updating", 25, "обновление ОС"),
+    ("downloading", 15, "загрузка шаблона"),
+    ("creating a", 8, "создание контейнера"),
+]
+
+
+def detect_progress(log_path: Path, last: int) -> tuple[int, str]:
+    try:
+        text = log_path.read_text(errors="replace")[-8000:].lower()
+    except Exception:
+        text = ""
+    pct, phase = last, "установка"
+    for marker, value, label in PROGRESS_MARKERS:
+        if marker in text and value >= pct:
+            pct, phase = value, label
+    return min(96, pct), phase
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def write_state(data: dict) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = STATE_FILE.with_suffix(".tmp")
+    with STATE_LOCK:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+        os.replace(tmp, STATE_FILE)
+
+
+def load_json(path: Path, default):
+    try:
+        return json.loads(path.read_text())
+    except Exception:
+        return default
+
+
+def save_json(path: Path, data) -> None:
+    with JSON_LOCK:
+        tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+        os.replace(tmp, path)
+
+
+def pct_status(ctid: int) -> str | None:
+    result = subprocess.run(["pct", "status", str(ctid)],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        return None
+    for line in result.stdout.splitlines():
+        if line.startswith("status:"):
+            return line.split(":", 1)[1].strip()
+    return "unknown"
+
+
+def pct_exec(ctid: int, *cmd: str, timeout: int = 15) -> str:
+    try:
+        result = subprocess.run(["pct", "exec", str(ctid), "--", *cmd],
+                                capture_output=True, text=True, timeout=timeout)
+        return result.stdout.strip() if result.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def container_ip(ctid: int) -> str | None:
+    out = pct_exec(ctid, "hostname", "-I")
+    for addr in out.split():
+        if addr and not addr.startswith("127.") and ":" not in addr:
+            return addr
+    return None
+
+
+def ensure_share_dir() -> None:
+    path = Path(SHARE_HOST_PATH)
+    path.mkdir(parents=True, exist_ok=True)
+    # 0777 — чтобы писали qBittorrent, Dockge/Samba и nextExplorer
+    # (у каждого свой uid внутри LXC).
+    os.chmod(path, 0o777)
+
+
+def mount_bind(ctid: int, host_path: str, target: str) -> tuple[bool, str]:
+    """Пробрасывает каталог хоста в контейнер (идемпотентно)."""
+    config = subprocess.run(["pct", "config", str(ctid)],
+                            capture_output=True, text=True).stdout
+    for line in config.splitlines():
+        if line.startswith("mp") and f"mp={target}" in line:
+            return True, "уже смонтирован"
+    used = {int(match.group(1)) for match in re.finditer(r"^mp(\d+):", config, re.M)}
+    index = 0
+    while index in used:
+        index += 1
+    if pct_status(ctid) == "running":
+        pct_exec(ctid, "mkdir", "-p", target)
+    result = subprocess.run(
+        ["pct", "set", str(ctid), f"-mp{index}",
+         f"{host_path},mp={target}"],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        return False, (result.stderr or result.stdout).strip()[-160:]
+    return True, "смонтирован"
+
+
+def mount_share(ctid: int, target: str = SHARE_HOST_PATH) -> tuple[bool, str]:
+    """Пробрасывает /mnt/smb_share хоста в контейнер."""
+    ensure_share_dir()
+    return mount_bind(ctid, SHARE_HOST_PATH, target)
+
+
+def ensure_credentials_dir() -> None:
+    CREDENTIALS_HOST_DIR.mkdir(parents=True, exist_ok=True)
+    os.chmod(CREDENTIALS_HOST_DIR, 0o755)
+
+
+def mount_credentials_dir(ctid: int) -> tuple[bool, str]:
+    """Каталог с паролями виден только nextExplorer (не в SMB-шаре)."""
+    ensure_credentials_dir()
+    return mount_bind(ctid, str(CREDENTIALS_HOST_DIR), str(CREDENTIALS_HOST_DIR))
+
+
+CREDENTIAL_ORDER = ["qbittorrent", "uptimekuma", "samba"]
+CREDENTIAL_NAMES = {
+    "qbittorrent": "qBittorrent",
+    "uptimekuma": "Uptime Kuma",
+    "samba": "SMB Share",
+}
+CREDENTIAL_NAME_TO_APP = {name: app for app, name in CREDENTIAL_NAMES.items()}
+
+
+def read_credentials() -> dict:
+    """Читает единственный файл доступов /mnt/credentials/credentials.txt."""
+    result = {}
+    try:
+        text = CREDENTIALS_PUBLIC_TXT.read_text(encoding="utf-8")
+    except OSError:
+        return result
+    pattern = re.compile(
+        r"^(?P<name>[^:]+):\s*(?:логин|пользователь)\s+(?P<login>\S+)"
+        r"\s*/\s*пароль\s+(?P<password>\S+)(?P<rest>.*)$")
+    for line in text.splitlines():
+        match = pattern.match(line.strip())
+        if not match:
+            continue
+        name = match.group("name").strip()
+        app = CREDENTIAL_NAME_TO_APP.get(name)
+        if not app:
+            continue
+        url = ""
+        url_match = re.search(r"\[([^\]]+)\]\s*$", match.group("rest") or "")
+        if url_match:
+            url = url_match.group(1).strip()
+        result[app] = {
+            "app": app,
+            "name": name,
+            "login": match.group("login"),
+            "password": match.group("password"),
+            "url": url,
+        }
+    return result
+
+
+def write_credentials(creds: dict) -> None:
+    """Пишет единственный файл доступов (без дублей и служебного текста)."""
+    lines = ["Доступы Proxmox Selfhosting Edition", ""]
+    for app in CREDENTIAL_ORDER:
+        item = creds.get(app)
+        if not item or not item.get("password"):
+            continue
+        login = item.get("login") or item.get("user") or ""
+        if app == "samba":
+            line = (f"SMB Share: пользователь {login} / пароль "
+                    f"{item['password']} (гость без пароля тоже допускается)")
+        else:
+            line = (f"{CREDENTIAL_NAMES[app]}: логин {login} / пароль "
+                    f"{item['password']}")
+        if item.get("url"):
+            line += f"  [{item['url']}]"
+        lines.append(line)
+    content = "\n".join(lines).rstrip() + "\n"
+    ensure_credentials_dir()
+    tmp = CREDENTIALS_PUBLIC_TXT.with_suffix(".tmp")
+    tmp.write_text(content, encoding="utf-8")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, CREDENTIALS_PUBLIC_TXT)
+
+
+QB_PATH_SCRIPT = r"""
+from pathlib import Path
+path = Path("/root/.config/qBittorrent/qBittorrent.conf")
+path.parent.mkdir(parents=True, exist_ok=True)
+text = path.read_text() if path.exists() else ""
+
+def set_key(text, section, key, value):
+    header = f"[{section}]"
+    lines = text.splitlines()
+    out, inside, done = [], False, False
+    for line in lines:
+        stripped = line.strip()
+        if inside and stripped.startswith("[") and stripped != header:
+            if not done:
+                out.append(f"{key}={value}")
+                done = True
+            inside = False
+        if stripped == header:
+            inside = True
+            out.append(line)
+            continue
+        if inside and line.split("=", 1)[0].strip() == key:
+            out.append(f"{key}={value}")
+            done = True
+            continue
+        out.append(line)
+    if not done:
+        if header not in text:
+            out.extend(["", header])
+        out.append(f"{key}={value}")
+    return "\n".join(out) + "\n"
+
+text = set_key(text, "BitTorrent", "Session\\DefaultSavePath", "/mnt/smb_share")
+text = set_key(text, "BitTorrent", "Session\\TempPath", "/mnt/smb_share/tmp")
+text = set_key(text, "BitTorrent", "Session\\TempPathEnabled", "false")
+path.write_text(text)
+"""
+
+
+def configure_qbittorrent(ctid: int) -> tuple[bool, str]:
+    """Ставит путь загрузок qBittorrent в общую папку (правкой конфига)."""
+    # В helper-скрипте пароль в creds не совпадает с хешем в конфиге,
+    # поэтому WebUI API не используем: пишем настройку при остановленной службе.
+    pct_exec(ctid, "systemctl", "stop", "qbittorrent-nox", timeout=30)
+    write = subprocess.run(
+        ["pct", "exec", str(ctid), "--", "sh", "-c",
+         "cat > /tmp/qb-set-path.py"],
+        input=QB_PATH_SCRIPT, text=True, capture_output=True,
+    )
+    if write.returncode != 0:
+        return False, "не удалось записать настройку"
+    run = subprocess.run(
+        ["pct", "exec", str(ctid), "--", "python3", "/tmp/qb-set-path.py"],
+        capture_output=True, text=True,
+    )
+    pct_exec(ctid, "systemctl", "start", "qbittorrent-nox", timeout=30)
+    if run.returncode != 0:
+        return False, clean_error(run.stderr or run.stdout)
+    check = pct_exec(ctid, "grep", "-c", "DefaultSavePath=/mnt/smb_share",
+                     "/root/.config/qBittorrent/qBittorrent.conf")
+    if check.strip() != "1":
+        return False, "путь загрузок не сохранился"
+    return True, "загрузки → /mnt/smb_share"
+
+
+def network_params(ctid: int) -> dict | None:
+    """Шлюз, префикс и подсеть из net0 контейнера и адресов хоста."""
+    config = subprocess.run(["pct", "config", str(ctid)],
+                            capture_output=True, text=True).stdout
+    net = re.search(r"^net0: (.*)$", config, re.M)
+    if not net:
+        return None
+    bridge_match = re.search(r"bridge=([^,]+)", net.group(1))
+    bridge = bridge_match.group(1) if bridge_match else "vmbr0"
+    route = subprocess.run(["ip", "-4", "route", "show", "default"],
+                           capture_output=True, text=True).stdout
+    gw_match = re.search(r"via (\d+\.\d+\.\d+\.\d+)", route)
+    addr = subprocess.run(["ip", "-4", "-o", "addr", "show", bridge],
+                          capture_output=True, text=True).stdout
+    addr_match = re.search(r"inet (\d+\.\d+\.\d+\.\d+)/(\d+)", addr)
+    if not addr_match:
+        return None
+    host_ip = addr_match.group(1)
+    return {
+        "gateway": gw_match.group(1) if gw_match else None,
+        "prefix": int(addr_match.group(2)),
+        "network": host_ip.rsplit(".", 1)[0],
+        "host_last": int(host_ip.split(".")[-1]),
+    }
+
+
+def pool_base_last() -> int:
+    raw = ""
+    try:
+        raw = Path(IP_BASE_FILE).read_text().strip()
+    except OSError:
+        raw = os.environ.get("SELFHOST_IP_BASE", "").strip()
+    match = re.search(r"\.(\d+)$", raw)
+    return int(match.group(1)) if match else 200
+
+
+def net_debug(ctid: int, text: str) -> None:
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        with (LOG_DIR / "network.log").open("a", encoding="utf-8") as log:
+            log.write(f"{now()} CT{ctid} {text}\n")
+    except OSError:
+        pass
+
+
+def arp_mac(ip: str) -> str | None:
+    out = subprocess.run(["ip", "neigh", "show", ip],
+                         capture_output=True, text=True).stdout
+    match = re.search(r"lladdr ([0-9a-f:]+)", out)
+    return match.group(1).lower() if match else None
+
+
+def ip_is_free(ip: str) -> bool:
+    # ping ловит активные устройства, ARP — тех, кто не отвечает (телефоны, ТВ).
+    result = subprocess.run(["ping", "-c", "1", "-W", "1", ip],
+                            capture_output=True)
+    return result.returncode != 0 and arp_mac(ip) is None
+
+
+def enforce_static_address(ctid: int, ip: str, prefix: int,
+                           gateway: str) -> bool:
+    """Оставляет на eth0 только нужный адрес и шлюз (гасит DHCP)."""
+    wanted = f"{ip}/{prefix}"
+    pct_exec(ctid, "pkill", "-x", "dhclient", timeout=10)
+    addrs = pct_exec(
+        ctid, "sh", "-c",
+        "ip -4 -o addr show eth0 | awk '{print $4}'", timeout=10,
+    ).split()
+    for addr in addrs:
+        if addr != wanted:
+            pct_exec(ctid, "ip", "addr", "del", addr, "dev", "eth0", timeout=10)
+    pct_exec(ctid, "ip", "addr", "replace", wanted, "dev", "eth0", timeout=10)
+    pct_exec(ctid, "ip", "route", "replace", "default", "via", gateway,
+             timeout=10)
+    for _ in range(20):
+        seen = pct_exec(
+            ctid, "sh", "-c",
+            "ip -4 -o addr show eth0 | awk '{print $4}'", timeout=8,
+        ).strip()
+        if seen == wanted:
+            return True
+        time.sleep(1)
+    return False
+
+
+def assign_static_ip(ctid: int, containers: dict) -> tuple[bool, str]:
+    """Переводит контейнер с DHCP на статический адрес из пула .200–.250."""
+    config = subprocess.run(["pct", "config", str(ctid)],
+                            capture_output=True, text=True).stdout
+    net = re.search(r"^net0: (.*)$", config, re.M)
+    if not net:
+        return False, "нет net0"
+    net0 = net.group(1)
+    static = re.search(r"ip=(\d+\.\d+\.\d+\.\d+)/(\d+)", net0)
+    if static:
+        # Уже статический — проверяем, что адрес всё ещё наш (по MAC), иначе
+        # подберём другой: роутер мог отдать его другому устройству.
+        own_mac = re.search(r"hwaddr=([0-9A-Fa-f:]+)", net0)
+        mac = own_mac.group(1).lower() if own_mac else None
+        seen = arp_mac(static.group(1))
+        if seen is None or seen == mac:
+            params = network_params(ctid)
+            if params and params["gateway"] and enforce_static_address(
+                    ctid, static.group(1), params["prefix"], params["gateway"]):
+                return True, static.group(1)
+
+    params = network_params(ctid)
+    if not params or not params["gateway"]:
+        return False, "не удалось определить шлюз/подсеть"
+
+    used = {(info or {}).get("ip") for info in containers.values()}
+    base = pool_base_last()
+    preferred = ctid if CTID_START <= ctid <= CTID_END else base
+    order = [preferred] + [base + offset for offset in range(0, 51)]
+    for last in order:
+        if not 1 <= last <= 254 or last == params["host_last"]:
+            continue
+        ip = f"{params['network']}.{last}"
+        if ip in used or not ip_is_free(ip):
+            continue
+
+        pct_exec(ctid, "cp", "/etc/network/interfaces",
+                 "/etc/network/interfaces.selfhost-dhcp.bak", timeout=10)
+        interfaces = (
+            "auto lo\n"
+            "iface lo inet loopback\n\n"
+            "auto eth0\n"
+            "iface eth0 inet static\n"
+            f"    address {ip}/{params['prefix']}\n"
+            f"    gateway {params['gateway']}\n"
+        )
+        write = subprocess.run(
+            ["pct", "exec", str(ctid), "--", "sh", "-c",
+             "cat > /etc/network/interfaces"],
+            input=interfaces, text=True, capture_output=True,
+        )
+        net_debug(ctid, f"выбран {ip}, write_rc={write.returncode}")
+
+        new_net0 = re.sub(r"ip=[^,]*", f"ip={ip}/{params['prefix']}", net0)
+        if "gw=" in new_net0:
+            new_net0 = re.sub(r"gw=[^,]*", f"gw={params['gateway']}", new_net0)
+        else:
+            new_net0 += f",gw={params['gateway']}"
+        apply = subprocess.run(
+            ["pct", "set", str(ctid), "-net0", new_net0],
+            capture_output=True, text=True,
+        )
+        if apply.returncode != 0:
+            net_debug(ctid, f"net0 rc={apply.returncode}: "
+                            f"{(apply.stderr or apply.stdout).strip()[-120:]}")
+            return False, (apply.stderr or apply.stdout).strip()[-160:]
+
+        # Переключаем «на живом»: pct set добавляет статический адрес,
+        # затем гасим DHCP-клиент и убираем старый адрес. Перезагрузка не нужна
+        # (pct stop/reboot в LXC не гарантируют перезапуск сети).
+        if enforce_static_address(ctid, ip, params["prefix"],
+                                  params["gateway"]):
+            pct_exec(ctid, "rm", "-f",
+                     "/etc/network/interfaces.selfhost-dhcp.bak", timeout=10)
+            net_debug(ctid, f"ok {ip} (живое переключение)")
+            return True, ip
+        seen = pct_exec(
+            ctid, "sh", "-c",
+            "ip -4 -o addr show eth0 | awk '{print $4}'", timeout=8,
+        ).strip()
+        net_debug(ctid, f"не применилось: хотим {ip}, видим {seen!r}")
+        # Не получилось — возвращаем DHCP, чтобы не оставить без сети.
+        pct_exec(ctid, "sh", "-c",
+                 "[ -f /etc/network/interfaces.selfhost-dhcp.bak ] && "
+                 "mv /etc/network/interfaces.selfhost-dhcp.bak "
+                 "/etc/network/interfaces", timeout=10)
+        revert = re.sub(r"ip=\d+\.\d+\.\d+\.\d+/\d+", "ip=dhcp", new_net0)
+        revert = re.sub(r",gw=[^,]*", "", revert)
+        subprocess.run(["pct", "set", str(ctid), "-net0", revert],
+                       capture_output=True)
+        subprocess.run(["timeout", "120", "pct", "stop", str(ctid)],
+                       capture_output=True)
+        subprocess.run(["pct", "start", str(ctid)], capture_output=True)
+        return False, "статический адрес не применился"
+    return False, "нет свободных адресов в пуле"
+
+
+def log_network(app: str, ctid: int, ok: bool, info: str) -> None:
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        with (LOG_DIR / "network.log").open("a", encoding="utf-8") as log:
+            status = "static" if ok else "dhcp"
+            log.write(f"{now()} {app} CT{ctid} {status}: {info}\n")
+    except OSError:
+        pass
+
+
+def resolve_entry(app: str, ctid: int) -> dict:
+    ip = container_ip(ctid) if pct_status(ctid) else None
+    if app == "samba":
+        # Отдельный Docker-LXC с Dockge и единственным стеком samba.
+        return {
+            "ctid": ctid,
+            "ip": ip,
+            "url": f"http://{ip}:5001/compose/samba" if ip else None,
+            "smb": f"smb://{ip}/smb_share" if ip else None,
+        }
+    port = APP_PORTS.get(app)
+    if ip and port:
+        url = f"http://{ip}:{port}"
+    elif ip:
+        url = f"http://{ip}"
+    else:
+        url = None
+    return {"ctid": ctid, "ip": ip, "url": url}
+
+
+def next_ctid(used: set[int]) -> int:
+    for ctid in range(CTID_START, CTID_END + 1):
+        if ctid in used or pct_status(ctid) is not None:
+            continue
+        return ctid
+    raise RuntimeError("свободных CTID в пуле .200–.250 нет")
+
+
+def upstream_ref() -> str:
+    catalog = load_json(CATALOG_FILE, {})
+    return (catalog.get("upstream") or {}).get("commit") or "main"
+
+
+def app_resources(catalog: dict, app_id: str) -> dict:
+    for app in catalog.get("apps", []):
+        if app.get("id") == app_id:
+            res = app.get("resources") or {}
+            return {
+                "cores": int(res.get("cores") or 2),
+                "ram": int(res.get("ram_mb") or 1024),
+                "disk": int(res.get("disk_gb") or 8),
+                "type": app.get("type") or "ct",
+            }
+    return {"cores": 2, "ram": 1024, "disk": 8, "type": "ct"}
+
+
+def http_probe(url: str) -> bool:
+    env = os.environ.copy()
+    proxy_env(env)
+    probe = subprocess.run(["curl", "-fsSL", "-o", "/dev/null", "--max-time", "15", url],
+                           capture_output=True, env=env)
+    return probe.returncode == 0
+
+
+def is_addon(app: str, ref: str) -> bool:
+    url = f"{RAW_BASE}/{ref}/tools/addon/{app}.sh"
+    return http_probe(url)
+
+
+def inject_proxy_into_container(ctid: int, proxy: str, stop: threading.Event) -> None:
+    """Прокидывает прокси внутрь LXC, как только контейнер появился.
+
+    Community-скрипты запускают uv через `sudo --preserve-env=...` без наших
+    переменных, поэтому прокси нужен в sudoers и /etc/environment.
+    """
+    if not proxy:
+        return
+    while not stop.is_set():
+        if pct_status(ctid) is not None:
+            script = (
+                'printf "%s\\n" '
+                '\'Defaults env_keep += "http_proxy https_proxy HTTP_PROXY HTTPS_PROXY '
+                'no_proxy NO_PROXY all_proxy ALL_PROXY"\' '
+                '> /etc/sudoers.d/90-selfhost-proxy; '
+                'chmod 440 /etc/sudoers.d/90-selfhost-proxy; '
+                f'cat > /etc/profile.d/90-selfhost-proxy.sh <<\'EOF\'\n'
+                "export http_proxy='" + proxy + "'\n"
+                "export https_proxy='" + proxy + "'\n"
+                "export HTTP_PROXY='" + proxy + "'\n"
+                "export HTTPS_PROXY='" + proxy + "'\n"
+                f"export no_proxy='{NO_PROXY_HOSTS}'\n"
+                f"export NO_PROXY='{NO_PROXY_HOSTS}'\n"
+                "EOF\n"
+                "chmod 644 /etc/profile.d/90-selfhost-proxy.sh"
+            )
+
+            pct_exec(ctid, "sh", "-c", script, timeout=20)
+            check = subprocess.run(
+                ["pct", "exec", str(ctid), "--", "test", "-s",
+                 "/etc/sudoers.d/90-selfhost-proxy"],
+                capture_output=True,
+            )
+            if check.returncode == 0:
+                return
+        stop.wait(5)
+
+
+def cleanup_proxy_in_container(ctid: int) -> None:
+    """Убирает прокси из LXC после установки: мост живёт только в движке.
+
+    Кроме наших файлов чистим и те, что пишет бэкенд community-скриптов,
+    увидев HTTP_PROXY: profile.d, apt.conf и /etc/environment.
+    """
+    pct_exec(ctid, "sh", "-c",
+             "rm -f /etc/sudoers.d/90-selfhost-proxy "
+             "/etc/profile.d/90-selfhost-proxy.sh "
+             "/etc/profile.d/90-http-proxy.sh "
+             "/etc/apt/apt.conf.d/95http-proxy "
+             "/etc/apt/apt.conf.d/99-selfhost-proxy; "
+             "if [ -f /etc/environment ]; then "
+             "sed -i -E '/^[[:space:]]*(http|https|ftp|all|no)_proxy=/Id' "
+             "/etc/environment; fi", timeout=20)
+
+
+def run_base_container(app: str, ctid: int, res: dict, ref: str,
+                       log_path: Path) -> tuple[bool, str]:
+    script = f"{RAW_BASE}/{ref}/ct/docker.sh"
+    env = os.environ.copy()
+    env.update({
+        "var_ctid": str(ctid),
+        "var_hostname": f"{app}-addon",
+        "var_os": "debian",
+        "var_version": "13",
+        "var_cpu": str(res["cores"]),
+        "var_ram": str(res["ram"]),
+        "var_disk": str(res["disk"]),
+        "var_unprivileged": "1",
+        "var_container_storage": "local-lvm",
+        "var_template_storage": "local",
+        "var_docker_socket": "n",
+        "var_verbose": "yes",
+        "mode": "default",
+        "COMMUNITY_SCRIPTS_URL": f"{RAW_BASE}/{ref}",
+        "TERM": "xterm",
+    })
+    proxy_env(env)
+    with log_path.open("w", encoding="utf-8") as log:
+        log.write(f"# {now()} {app} базовый LXC ctid={ctid}\n# {script}\n")
+        log.flush()
+        try:
+            result = subprocess.run(
+                ["bash", "-c",
+                 f'curl -fsSL {script} -o /tmp/selfhost-base-{app}.sh && '
+                 f'bash /tmp/selfhost-base-{app}.sh default'],
+                env=env, stdout=log, stderr=subprocess.STDOUT,
+                timeout=INSTALL_TIMEOUT,
+            )
+        except subprocess.TimeoutExpired:
+            log.write("\n# таймаут создания базового контейнера\n")
+            return False, "таймаут создания базового контейнера"
+    if result.returncode == 0 and pct_status(ctid) is not None:
+        # Docker внутри LXC требует nesting (и keyctl для части образов).
+        subprocess.run(["pct", "set", str(ctid), "--features", "nesting=1,keyctl=1"],
+                       capture_output=True)
+        subprocess.run(["pct", "stop", str(ctid)], capture_output=True)
+        subprocess.run(["pct", "start", str(ctid)], capture_output=True)
+        for _ in range(30):
+            if container_ip(ctid):
+                break
+            time.sleep(2)
+        cleanup_proxy_in_container(ctid)
+        return True, f"базовый контейнер {ctid} создан"
+    tail = log_path.read_text(errors="replace")[-4000:]
+    return False, "ошибка базового LXC: " + clean_error(tail)
+
+
+def run_addon(app: str, ctid: int, ref: str, log_path: Path,
+              progress_cb=None) -> tuple[bool, str]:
+    url = f"{RAW_BASE}/{ref}/tools/addon/{app}.sh"
+    if progress_cb:
+        progress_cb(55, "установка Docker и addon")
+    env = os.environ.copy()
+    proxy_env(env)
+    try:
+        with log_path.open("a", encoding="utf-8") as log:
+            log.write(f"\n# {now()} addon {url}\n")
+            log.flush()
+            try:
+                result = subprocess.run(
+                    ["pct", "exec", str(ctid), "--", "bash", "-c",
+                     f'for i in 1 2 3 4; do curl -fsSL --retry 2 --max-time 30 {url} '
+                     f'-o /tmp/addon.sh && break; sleep 3; done; bash /tmp/addon.sh'],
+                    input="y\ny\n", text=True, stdout=log, stderr=subprocess.STDOUT,
+                    timeout=INSTALL_TIMEOUT, env=env,
+                )
+            except subprocess.TimeoutExpired:
+                log.write("\n# таймаут установки addon\n")
+                return False, "таймаут установки addon"
+    finally:
+        if env.get("HTTP_PROXY"):
+            cleanup_proxy_in_container(ctid)
+    if result.returncode != 0:
+        tail = log_path.read_text(errors="replace")[-4000:]
+        return False, "ошибка addon: " + clean_error(tail)
+
+    ip = container_ip(ctid)
+    port = APP_PORTS.get(app)
+    if ip and port:
+        code = "000"
+        for _ in range(30):
+            probe = subprocess.run(
+                ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+                 "--max-time", "5", f"http://{ip}:{port}/"],
+                capture_output=True, text=True,
+            )
+            code = probe.stdout.strip() or "000"
+            if code not in ("000", ""):
+                break
+            time.sleep(2)
+        if code in ("", "000"):
+            return False, f"addon установлен, но порт {port} не отвечает"
+    if progress_cb:
+        progress_cb(97, "проверка сервиса")
+    return True, f"addon установлен в контейнер {ctid}"
+
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def clean_error(text: str, limit: int = 160) -> str:
+    text = ANSI_RE.sub("", text)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    for line in reversed(lines):
+        low = line.lower()
+        if "[error]" in low or "error:" in low or "exit code" in low:
+            return line[:limit]
+    return (lines[-1] if lines else "неизвестная ошибка")[:limit]
+
+
+def read_proxy() -> str:
+    for path in ("/etc/samohosting_installer/proxy.url",):
+        try:
+            value = Path(path).read_text().strip()
+            if value:
+                return value
+        except OSError:
+            pass
+    return os.environ.get("SELFHOST_PROXY", "").strip()
+
+
+NO_PROXY_HOSTS = "localhost,127.0.0.1,.local,.debian.org,debian.org"
+
+
+# --- HTTP→SOCKS5 мост --------------------------------------------------------
+#
+# Community-скрипты (и uv, и apt) уверенно понимают HTTP-прокси с CONNECT,
+# но не SOCKS5. Поэтому локально поднимаем простой CONNECT-прокси без внешних
+# зависимостей, который туннелирует соединения в SOCKS5-прокси пользователя.
+# Слушает 0.0.0.0, чтобы шлюз был доступен из контейнеров.
+
+PROXY_BRIDGE = None
+PROXY_ENV_URL = ""
+
+
+def _socks5_connect(socks_url: str, host: str, port: int, timeout: float = 20) -> socket.socket:
+    import socket as _socket
+    match = re.match(r"socks5h?://(?:([^:@/]+):([^@/]*)@)?([^:/]+):(\d+)", socks_url)
+    if not match:
+        raise OSError(f"не разобрать прокси: {socks_url}")
+    user, password, s_host, s_port = match.groups()
+    sock = _socket.create_connection((s_host, int(s_port)), timeout=timeout)
+    try:
+        methods = b"\x00\x02" if user else b"\x00"
+        sock.sendall(b"\x05" + bytes([len(methods)]) + methods)
+        reply = _recv_exact(sock, 2)
+        if reply[1] == 0x02:
+            user_b = (user or "").encode()
+            pass_b = (password or "").encode()
+            sock.sendall(b"\x01" + bytes([len(user_b)]) + user_b + bytes([len(pass_b)]) + pass_b)
+            auth = _recv_exact(sock, 2)
+            if auth[1] != 0:
+                raise OSError("SOCKS5: неверный логин/пароль")
+        elif reply[1] != 0x00:
+            raise OSError("SOCKS5: метод авторизации не поддержан")
+
+        host_b = host.encode()
+        sock.sendall(b"\x05\x01\x00\x03" + bytes([len(host_b)]) + host_b
+                     + int(port).to_bytes(2, "big"))
+        head = _recv_exact(sock, 4)
+        if head[1] != 0x00:
+            raise OSError(f"SOCKS5: код ошибки {head[1]}")
+        atyp = head[3]
+        if atyp == 0x01:
+            _recv_exact(sock, 4 + 2)
+        elif atyp == 0x03:
+            length = _recv_exact(sock, 1)[0]
+            _recv_exact(sock, length + 2)
+        elif atyp == 0x04:
+            _recv_exact(sock, 16 + 2)
+        return sock
+    except Exception:
+        sock.close()
+        raise
+
+
+def _connect_with_retry(socks_url: str, host: str, port: int, attempts: int = 4):
+    last = None
+    for attempt in range(attempts):
+        try:
+            return _socks5_connect(socks_url, host, port)
+        except Exception as exc:  # SOCKS-прокси иногда рвёт соединение на старте
+            last = exc
+            time.sleep(1 + attempt)
+    raise last
+
+
+def _recv_exact(sock, count: int) -> bytes:
+    data = b""
+    while len(data) < count:
+        chunk = sock.recv(count - len(data))
+        if not chunk:
+            raise OSError("SOCKS5: соединение закрыто")
+        data += chunk
+    return data
+
+
+class ProxyBridge(threading.Thread):
+    def __init__(self, socks_url: str):
+        super().__init__(daemon=True)
+        import socket as _socket
+        self.socks_url = socks_url
+        self.server = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        self.server.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+        self.server.bind(("0.0.0.0", 0))
+        self.server.listen(64)
+        self.port = self.server.getsockname()[1]
+        self._stopped = threading.Event()
+
+    def run(self) -> None:
+        import socket as _socket
+        while not self._stopped.is_set():
+            try:
+                client, _ = self.server.accept()
+            except OSError:
+                break
+            threading.Thread(target=self._serve_client, args=(client,), daemon=True).start()
+
+    def _serve_client(self, client) -> None:
+        upstream = None
+        try:
+            client.settimeout(20)
+            data = b""
+            while b"\r\n\r\n" not in data and len(data) < 65536:
+                chunk = client.recv(4096)
+                if not chunk:
+                    return
+                data += chunk
+            head, _, rest = data.partition(b"\r\n\r\n")
+            request_line = head.split(b"\r\n", 1)[0].decode(errors="replace")
+            parts = request_line.split()
+            if len(parts) < 2:
+                client.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+                return
+            method = parts[0].upper()
+            target = parts[1]
+            if method == "CONNECT":
+                if target.startswith("["):
+                    host, _, port = target[1:].partition("]:")
+                else:
+                    host, _, port = target.rpartition(":")
+                if not host or not port.isdigit():
+                    client.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+                    return
+                upstream = _connect_with_retry(self.socks_url, host, int(port))
+                client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                if rest:
+                    upstream.sendall(rest)
+            else:
+                # Обычный HTTP: apt/curl шлют абсолютный URI и ждут проксирования.
+                match = re.match(r"https?://([^/:]+)(?::(\d+))?(/.*)?$", target)
+                if not match:
+                    client.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+                    return
+                scheme = target.split("://", 1)[0].lower()
+                host = match.group(1)
+                port = int(match.group(2) or (443 if scheme == "https" else 80))
+                path = match.group(3) or "/"
+                header_lines = head.split(b"\r\n")[1:]
+                kept = []
+                for line in header_lines:
+                    low = line.lower()
+                    if low.startswith(b"proxy-connection:"):
+                        continue
+                    if low.startswith(b"connection:"):
+                        continue
+                    kept.append(line)
+                kept.append(b"Connection: close")
+                request = (f"{method} {path} {parts[2] if len(parts) > 2 else 'HTTP/1.1'}"
+                           .encode() + b"\r\n" + b"\r\n".join(kept) + b"\r\n\r\n" + rest)
+                upstream = _connect_with_retry(self.socks_url, host, port)
+                upstream.sendall(request)
+            client.settimeout(None)
+            upstream.settimeout(None)
+            self._relay(client, upstream)
+        except Exception:
+            try:
+                client.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+            except OSError:
+                pass
+        finally:
+            for sock in (client, upstream):
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+
+    @staticmethod
+    def _relay(a, b) -> None:
+        import select
+        socks = [a, b]
+        while True:
+            readable, _, errored = select.select(socks, [], socks, 300)
+            if errored or not readable:
+                return
+            for sock in readable:
+                other = b if sock is a else a
+                try:
+                    chunk = sock.recv(65536)
+                except OSError:
+                    return
+                if not chunk:
+                    return
+                try:
+                    other.sendall(chunk)
+                except OSError:
+                    return
+
+    def stop(self) -> None:
+        self._stopped.set()
+        try:
+            self.server.close()
+        except OSError:
+            pass
+
+
+def host_lan_ip() -> str:
+    import socket as _socket
+    try:
+        probe = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+        probe.connect(("8.8.8.8", 80))
+        return probe.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        try:
+            probe.close()
+        except OSError:
+            pass
+
+
+def start_proxy_bridge() -> str:
+    global PROXY_BRIDGE, PROXY_ENV_URL
+    proxy = read_proxy()
+    if not proxy:
+        return ""
+    if proxy.startswith("socks5") and PROXY_BRIDGE is None:
+        PROXY_BRIDGE = ProxyBridge(proxy)
+        PROXY_BRIDGE.start()
+        PROXY_ENV_URL = f"http://{host_lan_ip()}:{PROXY_BRIDGE.port}"
+        print(f"# прокси-мост: {proxy} → {PROXY_ENV_URL}", file=sys.stderr)
+    elif PROXY_BRIDGE is None:
+        PROXY_ENV_URL = proxy
+    return PROXY_ENV_URL
+
+
+def proxy_env(env: dict) -> None:
+    proxy = PROXY_ENV_URL or start_proxy_bridge()
+    if proxy:
+        env["http_proxy"] = proxy
+        env["https_proxy"] = proxy
+        env["HTTP_PROXY"] = proxy
+        env["HTTPS_PROXY"] = proxy
+        env["NO_PROXY"] = NO_PROXY_HOSTS
+        env["no_proxy"] = NO_PROXY_HOSTS
+
+
+def samba_stack_running(ctid: int) -> bool:
+    out = pct_exec(ctid, "docker", "inspect", "-f", "{{.State.Running}}",
+                   "samba", timeout=15)
+    return out.strip() == "true"
+
+
+def samba_compose(password: str) -> str:
+    return f"""# SMB-папка samohosting: общий каталог /mnt/smb_share на хосте.
+# Доступ: гость без пароля (домашняя сеть) или пользователь samohosting.
+services:
+  samba:
+    restart: unless-stopped
+    container_name: samba
+    ports:
+      - "139:139"
+      - "445:445"
+    volumes:
+      - /mnt/smb_share:/share
+    image: {SAMBA_IMAGE}
+    command: -g "force user = root" -u "samohosting;{password}" -s "smb_share;/share;yes;no;yes"
+"""
+
+
+def install_samba(ctid: int, containers: dict, catalog: dict, ref: str,
+                  progress_cb=None) -> tuple[bool, str]:
+    """SMB Share = отдельный Docker-LXC с Dockge и единственным стеком samba."""
+    log_path = LOG_DIR / "samba.log"
+    if pct_status(ctid) is None:
+        res = app_resources(catalog, "samba")
+        if progress_cb:
+            progress_cb(5, "создание Docker-контейнера")
+        ok, message = run_base_container("samba", ctid, res, ref, log_path)
+        if ok:
+            if progress_cb:
+                progress_cb(25, "установка Dockge")
+            ok, message = run_addon("dockge", ctid, ref, log_path,
+                                    progress_cb=progress_cb)
+        if not ok:
+            return False, "SMB: " + message
+    else:
+        names = pct_exec(ctid, "docker", "ps", "--format", "{{.Names}}",
+                         timeout=15)
+        if "dockge" not in (names or "").lower():
+            if progress_cb:
+                progress_cb(25, "установка Dockge")
+            ok, message = run_addon("dockge", ctid, ref, log_path,
+                                    progress_cb=progress_cb)
+            if not ok:
+                return False, "SMB: " + message
+
+    if progress_cb:
+        progress_cb(55, "монтирование общей папки")
+    ok, message = mount_share(ctid)
+    if not ok:
+        return False, "SMB: не удалось смонтировать /mnt/smb_share: " + message
+
+    import secrets
+    import string
+    creds = read_credentials()
+    existing = creds.get("samba") or {}
+    password = existing.get("password") or "".join(
+        secrets.choice(string.ascii_letters + string.digits)
+        for _ in range(16))
+    creds["samba"] = {"app": "samba", "name": "SMB Share",
+                      "login": "samohosting", "password": password,
+                      "url": existing.get("url") or ""}
+    write_credentials(creds)
+
+    pct_exec(ctid, "mkdir", "-p", SAMBA_STACK_DIR, timeout=15)
+    write = subprocess.run(
+        ["pct", "exec", str(ctid), "--", "sh", "-c",
+         f"cat > {SAMBA_STACK_DIR}/compose.yaml"],
+        input=samba_compose(password), text=True, capture_output=True,
+    )
+    if write.returncode != 0:
+        return False, "SMB: не удалось записать compose-файл"
+
+    if progress_cb:
+        progress_cb(70, "запуск Samba")
+    env = os.environ.copy()
+    proxy_env(env)
+    try:
+        up = subprocess.run(
+            ["pct", "exec", str(ctid), "--", "bash", "-c",
+             f"cd {SAMBA_STACK_DIR} && docker compose up -d --quiet-pull"],
+            capture_output=True, text=True, timeout=900, env=env,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "SMB: таймаут запуска Samba"
+    if up.returncode != 0:
+        tail = (up.stderr or up.stdout)[-400:]
+        return False, "SMB: docker compose: " + clean_error(tail)
+
+    for _ in range(40):
+        if samba_stack_running(ctid):
+            probe = subprocess.run(
+                ["pct", "exec", str(ctid), "--", "bash", "-c",
+                 "timeout 2 bash -c '</dev/tcp/127.0.0.1/445'"],
+                capture_output=True,
+            )
+            if probe.returncode == 0:
+                break
+        time.sleep(3)
+    else:
+        return False, "SMB: Samba не поднялась (порт 445)"
+
+    with DATA_LOCK:
+        containers["samba"] = resolve_entry("samba", ctid)
+        save_json(CONTAINERS_FILE, containers)
+    if progress_cb:
+        progress_cb(97, "проверка SMB")
+    return True, "стек Samba запущен"
+
+
+def run_install(app_id: str, ctid: int, res: dict, ref: str, log_path: Path,
+                progress_cb=None) -> tuple[bool, str]:
+    script = f"{RAW_BASE}/{ref}/ct/{app_id}.sh"
+    env = os.environ.copy()
+    env.update({
+        "var_ctid": str(ctid),
+        "var_hostname": app_id,
+        "var_os": "debian",
+        "var_version": "13",
+        "var_cpu": str(res["cores"]),
+        "var_ram": str(res["ram"]),
+        "var_disk": str(res["disk"]),
+        "var_unprivileged": "1",
+        "var_container_storage": "local-lvm",
+        "var_template_storage": "local",
+        "var_verbose": "yes",
+        "mode": "default",
+        "COMMUNITY_SCRIPTS_URL": f"{RAW_BASE}/{ref}",
+        "TERM": "xterm",
+    })
+    proxy_env(env)
+
+    stop = threading.Event()
+    proxy = PROXY_ENV_URL or start_proxy_bridge()
+    injector = threading.Thread(target=inject_proxy_into_container,
+                                args=(ctid, proxy, stop), daemon=True)
+    injector.start()
+
+    def watch() -> None:
+        last, phase = 0, "подготовка"
+        moved = time.time()
+        while not stop.is_set():
+            new_pct, new_phase = detect_progress(log_path, last)
+            if new_pct > last:
+                last, phase = new_pct, new_phase
+                moved = time.time()
+            elif last < 96 and time.time() - moved > 20:
+                # Долгая сборка (Immich/nextExplorer): прогресс медленно ползёт,
+                # чтобы не выглядел как зависание.
+                last += 1
+                moved = time.time()
+            if progress_cb:
+                progress_cb(last, phase)
+            stop.wait(1.0)
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    try:
+        with log_path.open("w", encoding="utf-8") as log:
+            log.write(f"# {now()} {app_id} ctid={ctid}\n# {script}\n")
+            log.flush()
+            try:
+                result = subprocess.run(
+                    ["bash", "-c",
+                     f'curl -fsSL {script} -o /tmp/selfhost-{app_id}.sh && '
+                     f'bash /tmp/selfhost-{app_id}.sh default'],
+                    env=env, stdout=log, stderr=subprocess.STDOUT,
+                    timeout=INSTALL_TIMEOUT,
+                )
+            except subprocess.TimeoutExpired:
+                log.write(f"\n# таймаут {INSTALL_TIMEOUT}s\n")
+                return False, "таймаут установки"
+            finally:
+                log.flush()
+    finally:
+        stop.set()
+        watcher.join(timeout=2)
+        injector.join(timeout=10)
+        if proxy:
+            cleanup_proxy_in_container(ctid)
+
+    status = pct_status(ctid)
+    if result.returncode == 0 and status is not None:
+        return True, f"контейнер {ctid} создан ({status})"
+    tail = log_path.read_text(errors="replace")[-4000:]
+    return False, "ошибка: " + clean_error(tail)
+
+
+# --- Dashy ------------------------------------------------------------------
+
+PROXMOX_MARK = "IP_ВАШЕГО_PROXMOX"
+
+
+# --- Uptime Kuma: автодобавление мониторов ----------------------------------
+
+KUMA_MONITOR_DEFAULTS = {
+    "type": "http",
+    "parent": None,
+    "wsSubprotocol": "",
+    "method": "GET",
+    "protocol": None,
+    "location": "world",
+    "ipFamily": None,
+    "interval": 60,
+    "retryInterval": 60,
+    "resendInterval": 0,
+    "maxretries": 2,
+    "retryOnlyOnStatusCodeFailure": False,
+    "notificationIDList": {},
+    "ignoreTls": True,
+    "upsideDown": False,
+    "expiryNotification": False,
+    "domainExpiryNotification": True,
+    "maxredirects": 10,
+    "accepted_statuscodes": ["200-399"],
+    "saveResponse": False,
+    "saveErrorResponse": True,
+    "responseMaxLength": 1024,
+    "dns_resolve_type": "A",
+    "dns_resolve_server": "",
+    "docker_container": "",
+    "docker_host": None,
+    "proxyId": None,
+    "basic_auth_user": "",
+    "basic_auth_pass": "",
+    "bearer_token": "",
+    "mqttUsername": "",
+    "mqttPassword": "",
+    "mqttTopic": "",
+    "mqttWebsocketPath": "",
+    "mqttSuccessMessage": "",
+    "mqttCheckType": "keyword",
+    "authMethod": None,
+    "oauth_auth_method": "client_secret_basic",
+    "httpBodyEncoding": "json",
+    "kafkaProducerBrokers": [],
+    "kafkaProducerSaslOptions": {"mechanism": "None"},
+    "cacheBust": False,
+    "kafkaProducerSsl": False,
+    "kafkaProducerAllowAutoTopicCreation": False,
+    "gamedigGivenPortOnly": True,
+    "gamedigToken": "",
+    "remote_browser": None,
+    "screenshot_delay": 0,
+    "rabbitmqNodes": [],
+    "rabbitmqUsername": "",
+    "rabbitmqPassword": "",
+    "conditions": [],
+    "system_service_name": "",
+    "sshAuthMethod": "password",
+    "ntpStratumThreshold": 5,
+    "ntpTimeOffsetThreshold": 1000,
+    "ntpRootDispersionThreshold": 500,
+    "active": True,
+}
+
+
+def kuma_socket_ready(ctid: int) -> bool:
+    out = pct_exec(ctid, "curl", "-s", "-m", "3",
+                   "http://127.0.0.1:3001/socket.io/?EIO=4&transport=polling",
+                   timeout=8)
+    return out.startswith("0{")
+
+
+def ensure_kuma_ready(ctid: int) -> bool:
+    """Uptime Kuma 2.x при первом старте ждёт выбора БД: задаём SQLite."""
+    if kuma_socket_ready(ctid):
+        return True
+    pct_exec(
+        ctid, "sh", "-c",
+        "mkdir -p /opt/uptime-kuma/data && "
+        "[ -f /opt/uptime-kuma/data/db-config.json ] || "
+        'printf \'{"type":"sqlite"}\' > /opt/uptime-kuma/data/db-config.json',
+        timeout=15,
+    )
+    pct_exec(ctid, "systemctl", "restart", "uptime-kuma", timeout=30)
+    for _ in range(30):
+        if kuma_socket_ready(ctid):
+            return True
+        time.sleep(2)
+    return False
+
+
+def configure_uptimekuma(ctid: int, containers: dict, host_ip: str,
+                         catalog: dict | None = None) -> tuple[bool, str]:
+    if not ensure_kuma_ready(ctid):
+        return False, "Uptime Kuma не отвечает на 3001"
+    creds = read_credentials()
+    entry = creds.get("uptimekuma") or {}
+    password = entry.get("password") or ""
+    if not password:
+        import secrets
+        import string
+        password = "Kuma-" + "".join(
+            secrets.choice(string.ascii_letters + string.digits)
+            for _ in range(16))
+    user = entry.get("login") or entry.get("user") or "admin"
+
+    names = {app.get("id"): app.get("name", app.get("id"))
+             for app in (catalog or {}).get("apps", [])}
+    monitors = []
+    for app, info in sorted(containers.items()):
+        if not isinstance(info, dict):
+            continue
+        if app == "samba":
+            ip = info.get("ip")
+            if ip:
+                monitors.append({
+                    **KUMA_MONITOR_DEFAULTS,
+                    "type": "port",
+                    "name": "SMB Share (445)",
+                    "hostname": ip,
+                    "port": 445,
+                })
+            continue
+        url = info.get("url")
+        if not url:
+            continue
+        monitors.append({
+            **KUMA_MONITOR_DEFAULTS,
+            "name": names.get(app, app),
+            "url": url,
+        })
+    if host_ip:
+        monitors.append({
+            **KUMA_MONITOR_DEFAULTS,
+            "name": "Proxmox VE",
+            "url": f"https://{host_ip}:8006",
+        })
+
+    write = subprocess.run(
+        ["pct", "exec", str(ctid), "--", "sh", "-c",
+         "cat > /tmp/kuma-monitors.js"],
+        input=UPTIME_KUMA_JS, text=True, capture_output=True,
+    )
+    if write.returncode != 0:
+        return False, "не удалось записать скрипт мониторов"
+    payload = {
+        "url": "http://127.0.0.1:3001",
+        "username": user,
+        "password": password,
+        "monitors": monitors,
+    }
+    result = subprocess.run(
+        ["pct", "exec", str(ctid), "--", "node", "/tmp/kuma-monitors.js"],
+        input=json.dumps(payload, ensure_ascii=False), text=True,
+        capture_output=True, timeout=180,
+    )
+    if result.returncode != 0:
+        message = clean_error(result.stderr or result.stdout)
+        try:
+            LOG_DIR.mkdir(parents=True, exist_ok=True)
+            with (LOG_DIR / "uptimekuma-monitors.log").open("a", encoding="utf-8") as log:
+                log.write(f"{now()} ошибка: {message}\n")
+        except OSError:
+            pass
+        return False, "мониторы не добавлены: " + message
+    try:
+        data = json.loads(result.stdout.strip().splitlines()[-1])
+        added = data.get("added") or []
+        total = data.get("total", len(monitors))
+    except Exception:
+        added, total = [], len(monitors)
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        with (LOG_DIR / "uptimekuma-monitors.log").open("a", encoding="utf-8") as log:
+            log.write(f"{now()} мониторы: всего {total}, добавлено "
+                      f"{len(added)} ({', '.join(added)})\n")
+    except OSError:
+        pass
+    creds = read_credentials()
+    kuma_url = (containers.get("uptimekuma") or {}).get("url") or ""
+    creds["uptimekuma"] = {"app": "uptimekuma", "name": "Uptime Kuma",
+                           "login": user, "password": password,
+                           "url": kuma_url}
+    write_credentials(creds)
+    return True, f"мониторов в Uptime Kuma: {total} (добавлено {len(added)})"
+
+
+# --- Доступы: собираем только пароли, созданные при установке ---------------
+
+def provision_credentials(containers: dict, catalog: dict | None = None) -> list[dict]:
+    """Собирает готовые пароли приложений в единый файл доступов.
+
+    Сервисы с первичной регистрацией (Immich, Jellyfin, Runtipi, Dockge,
+    nextExplorer) не трогаем — пользователь создаёт аккаунт сам при первом
+    входе. Забираем только сгенерированное при установке/нашей конфигурацией:
+    qBittorrent (/root/qbittorrent.creds), Samba и Uptime Kuma.
+    """
+    creds = read_credentials()
+    info = containers.get("qbittorrent") or {}
+    ctid = info.get("ctid")
+    if ctid and pct_status(int(ctid)) is not None:
+        raw = pct_exec(int(ctid), "cat", "/root/qbittorrent.creds")
+        user, password = "admin", ""
+        for line in raw.splitlines():
+            low = line.lower()
+            if low.startswith("username:"):
+                user = line.split(":", 1)[1].strip() or user
+            elif low.startswith("password:"):
+                password = line.split(":", 1)[1].strip()
+        if password:
+            creds["qbittorrent"] = {"app": "qbittorrent", "name": "qBittorrent",
+                                    "login": user, "password": password,
+                                    "url": info.get("url") or ""}
+    samba = containers.get("samba") or {}
+    if creds.get("samba") and samba.get("smb"):
+        creds["samba"]["url"] = samba["smb"]
+    kuma = containers.get("uptimekuma") or {}
+    if creds.get("uptimekuma") and kuma.get("url"):
+        creds["uptimekuma"]["url"] = kuma["url"]
+    allowed = {"qbittorrent", "samba", "uptimekuma"}
+    for key in list(creds):
+        if key not in allowed:
+            del creds[key]
+    write_credentials(creds)
+    return credential_entries(creds, containers, catalog)
+
+
+def credential_entries(creds: dict, containers: dict | None = None,
+                       catalog: dict | None = None) -> list[dict]:
+    entries = []
+    for app in CREDENTIAL_ORDER:
+        item = creds.get(app)
+        if not isinstance(item, dict) or not item.get("password"):
+            continue
+        entries.append({
+            "app": app,
+            "name": item.get("name") or CREDENTIAL_NAMES.get(app, app),
+            "login": item.get("login") or item.get("user") or "",
+            "password": item.get("password", ""),
+            "url": item.get("url") or "",
+        })
+    return entries
+
+
+def fetch_dashboard_conf() -> dict | None:
+    tmp = STATE_DIR / "dashboard-conf.yml"
+    try:
+        result = subprocess.run(
+            ["curl", "-fsSL", "--max-time", "25", DASHBOARD_CONF_URL, "-o", str(tmp)],
+            capture_output=True, text=True, timeout=30,
+        )
+        if result.returncode != 0:
+            return None
+        import yaml
+        return yaml.safe_load(tmp.read_text())
+    except Exception:
+        return None
+
+
+RUNTIPI_PORT_SLUGS = {1001: "filebrowser-quantum"}
+
+# Слаги Runtipi не всегда совпадают с id приложения в каталоге Community Scripts.
+APP_SLUG_ALIASES = {
+    "uptime-kuma": "uptimekuma",
+    "adguard-home": "adguard",
+    "qbit": "qbittorrent",
+}
+
+
+def match_app(slug: str, urls_by_app: dict) -> str | None:
+    """Находит установленное приложение по слагу Runtipi (uptime-kuma → uptimekuma)."""
+    if slug in urls_by_app:
+        return slug
+    alias = APP_SLUG_ALIASES.get(slug)
+    if alias and alias in urls_by_app:
+        return alias
+    normalized = {app.replace("-", ""): app for app in urls_by_app}
+    compact = slug.replace("-", "")
+    return normalized.get(compact)
+
+
+def rewrite_url(url: str, urls_by_app: dict, urls_by_port: dict, host_ip: str) -> str | None:
+    if not url:
+        return url
+    if PROXMOX_MARK in url:
+        return re.sub(r"https?://[^/]*" + PROXMOX_MARK + r"[^/]*", f"https://{host_ip}:8006", url)
+    if "localhost" not in url:
+        return url
+
+    runtipi = urls_by_app.get("runtipi")
+
+    match = re.search(r"/app-store/migrated/([a-z0-9-]+)", url)
+    if match:
+        app_id = match_app(match.group(1), urls_by_app)
+        if app_id:
+            base = urls_by_app[app_id]
+            rest = url.split(match.group(0), 1)[1]
+            return base + rest
+        if runtipi:
+            return runtipi + match.group(0)
+        return url
+
+    match = re.search(r"localhost:(\d+)", url)
+    if match:
+        port = int(match.group(1))
+        rest = url.split(f"localhost:{port}", 1)[1]
+        # SMB-пункт шаблона ведёт на страницу стека в Dockge.
+        if rest.startswith("/compose/samba") and "samba" in urls_by_app:
+            return urls_by_app["samba"]
+        # Файл-браузер в шаблоне — старый стек/порт; ведём на nextExplorer.
+        if port == 1001 and "nextexplorer" in urls_by_app:
+            return urls_by_app["nextexplorer"]
+        if rest.startswith("/compose/filebrowser") and "nextexplorer" in urls_by_app:
+            return urls_by_app["nextexplorer"]
+        base = urls_by_port.get(port)
+        if base:
+            return base + rest
+        if runtipi:
+            slug = RUNTIPI_PORT_SLUGS.get(port)
+            if slug:
+                return f"{runtipi}/app-store/migrated/{slug}"
+            return runtipi
+        return url
+
+    if re.fullmatch(r"https?://localhost/?", url):
+        return runtipi or url
+    return url
+
+
+def rewrite_sections(sections, urls_by_app, urls_by_port, host_ip):
+    kept_sections = []
+    for section in sections or []:
+        for key in ("items", "filteredItems"):
+            if key not in section:
+                continue
+            kept = []
+            for item in section.get(key) or []:
+                new_url = rewrite_url(item.get("url", ""), urls_by_app,
+                                      urls_by_port, host_ip)
+                if new_url is None:
+                    continue
+                if new_url:
+                    item["url"] = new_url
+                kept.append(item)
+            section[key] = kept
+        if section.get("items") or section.get("filteredItems"):
+            kept_sections.append(section)
+    return kept_sections
+
+
+def configure_dashy(dashy_ctid: int, containers: dict, host_ip: str,
+                   catalog: dict | None = None) -> str:
+    doc = fetch_dashboard_conf()
+    if not doc:
+        return "конфиг дашборда не загружен"
+
+    urls_by_app, urls_by_port = {}, {}
+    for app, info in containers.items():
+        url = (info or {}).get("url")
+        if not url:
+            continue
+        urls_by_app[app] = url
+        if app == "samba":
+            # Это deep-link на страницу стека в Dockge, а не база порта 5001.
+            continue
+        match = re.match(r"http://[^:]+:(\d+)", url)
+        if match:
+            urls_by_port[int(match.group(1))] = url
+
+    doc["sections"] = rewrite_sections(
+        doc.get("sections"), urls_by_app, urls_by_port, host_ip)
+    for page in doc.get("pages") or []:
+        if isinstance(page, dict) and "sections" in page:
+            page["sections"] = rewrite_sections(
+                page.get("sections"), urls_by_app, urls_by_port, host_ip)
+
+    # Пункт «Веб-файл браузер» из шаблона — теперь nextExplorer.
+    nextexplorer_url = urls_by_app.get("nextexplorer")
+    if nextexplorer_url:
+        for section in doc.get("sections") or []:
+            for key in ("items", "filteredItems"):
+                for item in section.get(key) or []:
+                    if item.get("url") == nextexplorer_url:
+                        item["title"] = "nextExplorer"
+                        item["description"] = \
+                            "файловый менеджер с доступом к общей папке"
+                        item["icon"] = "https://cdn.jsdelivr.net/gh/" \
+                            "walkxcode/dashboard-icons/png/nextexplorer.png"
+
+    # Ссылки на установленные приложения, которых нет в шаблоне.
+    used = set()
+    for section in doc.get("sections") or []:
+        for key in ("items", "filteredItems"):
+            for item in section.get(key) or []:
+                if item.get("url"):
+                    used.add(item["url"])
+    names = {app.get("id"): app.get("name", app.get("id"))
+             for app in (catalog or {}).get("apps", [])}
+    extra = []
+    for app, url in sorted(urls_by_app.items()):
+        if url in used:
+            continue
+        extra.append({
+            "title": names.get(app, app),
+            "description": f"установлено движком ({app})",
+            "icon": "fas fa-cube",
+            "url": url,
+            "target": "newtab",
+        })
+        used.add(url)
+    nextexplorer_info = containers.get("nextexplorer") or {}
+    next_url = (nextexplorer_info or {}).get("url")
+    if next_url and CREDENTIALS_PUBLIC_TXT.exists():
+        # nextExplorer работает относительно VOLUME_ROOT=/mnt → путь без mnt.
+        cred_url = next_url.rstrip("/") + "/open/credentials/credentials.txt"
+        if cred_url not in used:
+            extra.append({
+                "title": "Пароли и доступы",
+                "description": "логины и пароли созданных приложений",
+                "icon": "fas fa-key",
+                "url": cred_url,
+                "target": "newtab",
+            })
+            used.add(cred_url)
+
+    samba_info = containers.get("samba") or {}
+    smb_url = samba_info.get("smb")
+    if smb_url and smb_url not in used:
+        extra.append({
+            "title": "SMB Share (сеть)",
+            "description": "сетевая папка smb_share: торренты и общие файлы",
+            "icon": "https://raw.githubusercontent.com/samohosting-ru/"
+                    "samohosting-scripts/refs/heads/ru_dev/icons/smbfolder.png",
+            "url": smb_url,
+            "target": "newtab",
+        })
+        used.add(smb_url)
+    if extra:
+        doc.setdefault("sections", []).append({
+            "name": "Установленные приложения",
+            "icon": "fas fa-server",
+            "items": extra,
+        })
+
+    import yaml
+    rendered = yaml.safe_dump(doc, allow_unicode=True, sort_keys=False)
+    tmp = STATE_DIR / "dashy-conf.yml"
+    tmp.write_text(rendered)
+
+    content = tmp.read_text(encoding="utf-8")
+    pushed = False
+    for attempt in range(10):
+        pct_exec(dashy_ctid, "mkdir", "-p", "/opt/dashy/user-data", timeout=10)
+        result = subprocess.run(
+            ["pct", "push", str(dashy_ctid), str(tmp), "/opt/dashy/user-data/conf.yml"],
+            capture_output=True, text=True,
+        )
+        if result.returncode == 0:
+            pushed = True
+            break
+        # Запасной путь: записать файл через stdin, если pct push не сработал.
+        fallback = subprocess.run(
+            ["pct", "exec", str(dashy_ctid), "--", "sh", "-c",
+             "cat > /opt/dashy/user-data/conf.yml"],
+            input=content, capture_output=True, text=True,
+        )
+        if fallback.returncode == 0:
+            pushed = True
+            break
+        time.sleep(3)
+    if not pushed:
+        return "не удалось записать конфиг дашборда"
+    pct_exec(dashy_ctid, "systemctl", "restart", "dashy")
+    links = sum(len(section.get("items") or []) + len(section.get("filteredItems") or [])
+                for section in doc.get("sections") or [])
+    for page in doc.get("pages") or []:
+        if isinstance(page, dict):
+            links += sum(len(section.get("items") or [])
+                         for section in page.get("sections") or [])
+    return f"дашборд настроен: {links} ссылок"
+
+
+# --- main -------------------------------------------------------------------
+
+def sync_containers(containers: dict, catalog: dict) -> None:
+    """Подтягивает IP/URL всех известных контейнеров и находит созданные ранее."""
+    known = {app["id"] for app in catalog.get("apps", [])}
+    try:
+        listing = subprocess.run(["pct", "list"], capture_output=True,
+                                 text=True, timeout=10).stdout
+    except Exception:
+        listing = ""
+    for line in listing.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 2 or not parts[0].isdigit():
+            continue
+        ctid, name = int(parts[0]), parts[-1]
+        if name in known and name not in containers:
+            containers[name] = {"ctid": ctid, "ip": None, "url": None}
+    for app, info in list(containers.items()):
+        ctid = (info or {}).get("ctid")
+        status = pct_status(int(ctid)) if ctid else None
+        if status == "running":
+            containers[app] = resolve_entry(app, int(ctid))
+        elif status is None and ctid:
+            # Контейнер удалён (например, после неудачной установки) — запись не нужна.
+            del containers[app]
+        # Остановленный контейнер оставляем как есть: адрес пригодится после старта.
+    save_json(CONTAINERS_FILE, containers)
+
+
+def default_parallelism() -> int:
+    """Сколько приложений ставить одновременно.
+
+    SELFHOST_PARALLEL (если задан) важнее. Иначе — адаптивно:
+    min(4, vCPU // 2, RAM_GB // 4), но не меньше 1.
+    На 12 vCPU / 15 GB получается 3.
+    """
+    raw = os.environ.get("SELFHOST_PARALLEL", "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass
+    cpu = os.cpu_count() or 2
+    ram_gb = 4
+    try:
+        import re as _re
+        match = _re.search(r"MemTotal:\s+(\d+)", Path("/proc/meminfo").read_text())
+        if match:
+            ram_gb = int(match.group(1)) // (1024 * 1024)
+    except OSError:
+        pass
+    by_cpu = max(1, cpu // 2)
+    by_ram = max(1, ram_gb // 4)
+    return max(1, min(4, by_cpu, by_ram))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--apps", required=True, help="список слагов через запятую")
+    parser.add_argument("--name", default="набор")
+    args = parser.parse_args()
+
+    requested = [app.strip() for app in args.apps.split(",") if app.strip()]
+    apps = [app for app in requested if app not in DASHBOARD_APPS]
+    apps += [app for app in requested if app in DASHBOARD_APPS]
+
+    catalog = load_json(CATALOG_FILE, {})
+    containers = load_json(CONTAINERS_FILE, {})
+    for app, info in list(containers.items()):
+        if isinstance(info, int):
+            containers[app] = {"ctid": info, "ip": None, "url": None}
+    ref = upstream_ref()
+
+    sync_containers(containers, catalog)
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    parallel = default_parallelism()
+    state = {
+        "running": True,
+        "pid": os.getpid(),
+        "name": args.name,
+        "started_at": now(),
+        "finished_at": None,
+        "current": None,
+        "parallel": parallel,
+        "progress": 0,
+        "eta_seconds": None,
+        "apps": [{"id": app, "status": "queued", "ctid": None, "message": ""}
+                 for app in apps],
+        "summary": {"ok": 0, "failed": 0, "skipped": 0, "unsupported": 0},
+    }
+    write_state(state)
+    start_proxy_bridge()
+
+    host_ips = subprocess.run(["hostname", "-I"], capture_output=True,
+                              text=True).stdout.split()
+    host = host_ips[0] if host_ips else ""
+
+    started_ts = time.time()
+    reserved_ctids: set[int] = set()
+
+    def recalc_locked() -> None:
+        total = max(1, len(state["apps"]))
+        acc = 0.0
+        for item in state["apps"]:
+            st = item.get("status")
+            if st in ("ok", "failed", "skipped", "unsupported"):
+                acc += 1.0
+            elif st == "running":
+                acc += (item.get("progress") or 0) / 100.0
+        overall = int(acc / total * 100)
+        state["progress"] = overall
+        elapsed = time.time() - started_ts
+        state["eta_seconds"] = (int(elapsed * (100 - overall) / max(overall, 1))
+                                if overall >= 10 and elapsed >= 15 else None)
+
+    def make_progress(app_id: str):
+        def callback(pct: int, phase: str) -> None:
+            with STATE_LOCK:
+                for item in state["apps"]:
+                    if item["id"] == app_id:
+                        item["progress"] = pct
+                        item["phase"] = phase
+                recalc_locked()
+                write_state(state)
+        return callback
+
+    def update(app_id: str, **fields) -> None:
+        with STATE_LOCK:
+            for item in state["apps"]:
+                if item["id"] == app_id:
+                    item.update(fields)
+            recalc_locked()
+            write_state(state)
+
+    def bump(key: str) -> None:
+        with STATE_LOCK:
+            state["summary"][key] += 1
+
+    def set_current(app_id, value=True) -> None:
+        with STATE_LOCK:
+            if value:
+                state["current"] = app_id
+            elif state.get("current") == app_id:
+                state["current"] = None
+
+    def app_final_status(app_id: str):
+        with STATE_LOCK:
+            for item in state["apps"]:
+                if item["id"] == app_id:
+                    return item.get("status")
+        return None
+
+    def process_app(app: str) -> None:
+        with DATA_LOCK:
+            existing = dict(containers.get(app) or {})
+        ctid = existing.get("ctid")
+
+        if app == "samba":
+            with DATA_LOCK:
+                existing = dict(containers.get("samba") or {})
+            ctid = existing.get("ctid")
+            running = bool(ctid) and pct_status(int(ctid)) is not None \
+                and samba_stack_running(int(ctid))
+            if running:
+                with DATA_LOCK:
+                    ok_ip, ip_info = assign_static_ip(int(ctid), containers)
+                    log_network(app, int(ctid), ok_ip, ip_info)
+                    containers["samba"] = resolve_entry("samba", int(ctid))
+                    save_json(CONTAINERS_FILE, containers)
+                mount_share(int(ctid))
+                update(app, status="skipped", ctid=int(ctid),
+                       message=f"уже установлен (CT {ctid})")
+                bump("skipped")
+                return
+            with DATA_LOCK:
+                if not ctid:
+                    used = {int(v.get("ctid")) for v in containers.values()
+                            if isinstance(v, dict) and v.get("ctid")} | reserved_ctids
+                    try:
+                        ctid = next_ctid(used)
+                    except RuntimeError as exc:
+                        update(app, status="failed", message=str(exc))
+                        bump("failed")
+                        return
+                    reserved_ctids.add(int(ctid))
+            set_current(app, True)
+            cb = make_progress(app)
+            update(app, status="running", ctid=ctid,
+                   message="создаём Docker-контейнер…", progress=5,
+                   phase="SMB Share")
+            ok, message = install_samba(int(ctid), containers, catalog, ref,
+                                        progress_cb=cb)
+            if ok:
+                with DATA_LOCK:
+                    ok_ip, ip_info = assign_static_ip(int(ctid), containers)
+                    log_network(app, int(ctid), ok_ip, ip_info)
+                    containers["samba"] = resolve_entry("samba", int(ctid))
+                    save_json(CONTAINERS_FILE, containers)
+                    smb_url = containers["samba"].get("smb")
+                mount_share(int(ctid))
+                bump("ok")
+                update(app, status="ok", message=f"общая папка SMB: {smb_url}",
+                       progress=100, phase="")
+            else:
+                bump("failed")
+                update(app, status="failed", message=message, progress=100,
+                       phase="")
+            set_current(app, False)
+            return
+
+        if app not in {entry["id"] for entry in catalog.get("apps", [])}:
+            update(app, status="failed", message="нет в каталоге (проверьте слаг)")
+            bump("failed")
+            return
+
+        if ctid and pct_status(int(ctid)) is not None:
+            with DATA_LOCK:
+                ok_ip, ip_info = assign_static_ip(int(ctid), containers)
+                log_network(app, int(ctid), ok_ip, ip_info)
+                containers[app] = resolve_entry(app, int(ctid))
+                save_json(CONTAINERS_FILE, containers)
+            if app in SHARE_APPS:
+                mount_share(int(ctid))
+                if app == "qbittorrent":
+                    configure_qbittorrent(int(ctid))
+            if app == "nextexplorer":
+                mount_credentials_dir(int(ctid))
+            update(app, status="skipped", ctid=int(ctid),
+                   message=f"уже установлен (CT {ctid})")
+            bump("skipped")
+            return
+
+        res = app_resources(catalog, app)
+        if res["type"] != "ct":
+            update(app, status="unsupported",
+                   message="VM-приложение: установка через qm пока не реализована")
+            bump("unsupported")
+            return
+
+        install_url = f"{RAW_BASE}/{ref}/install/{app}-install.sh"
+        install_exists = http_probe(install_url)
+        addon = not install_exists and is_addon(app, ref)
+        if not install_exists and not addon:
+            update(app, status="unsupported",
+                   message="нет ни install-, ни addon-скрипта в каталоге")
+            bump("unsupported")
+            return
+
+        with DATA_LOCK:
+            if not ctid:
+                used = {int(v.get("ctid")) for v in containers.values()
+                        if isinstance(v, dict) and v.get("ctid")} | reserved_ctids
+                try:
+                    ctid = next_ctid(used)
+                except RuntimeError as exc:
+                    update(app, status="failed", message=str(exc))
+                    bump("failed")
+                    return
+                reserved_ctids.add(int(ctid))
+
+        set_current(app, True)
+        cb = make_progress(app)
+        if addon:
+            cb(10, "создание базового контейнера")
+            update(app, status="running", ctid=ctid,
+                   message="создаём базовый контейнер…", progress=10,
+                   phase="создание базового контейнера")
+            ok, message = run_base_container(app, ctid, res, ref,
+                                             LOG_DIR / f"{app}.log")
+            if ok:
+                update(app, message="устанавливаем addon…", phase="установка addon")
+                ok, message = run_addon(app, ctid, ref, LOG_DIR / f"{app}.log",
+                                        progress_cb=cb)
+        else:
+            update(app, status="running", ctid=ctid, message="создаём контейнер…",
+                   progress=0, phase="подготовка")
+            ok, message = run_install(app, ctid, res, ref, LOG_DIR / f"{app}.log",
+                                      progress_cb=cb)
+        if ok:
+            with DATA_LOCK:
+                ok_ip, ip_info = assign_static_ip(ctid, containers)
+                log_network(app, ctid, ok_ip, ip_info)
+                containers[app] = resolve_entry(app, ctid)
+                save_json(CONTAINERS_FILE, containers)
+            if app in SHARE_APPS:
+                mount_share(ctid)
+                if app == "qbittorrent":
+                    configure_qbittorrent(ctid)
+            if app == "nextexplorer":
+                mount_credentials_dir(ctid)
+            bump("ok")
+            update(app, status="ok", message=message, progress=100, phase="")
+        else:
+            bump("failed")
+            update(app, status="failed", message=message, progress=100, phase="")
+        set_current(app, False)
+
+    def run_app(app: str) -> None:
+        try:
+            process_app(app)
+        except Exception as exc:  # поток не должен ронять движок
+            extra = ""
+            try:
+                LOG_DIR.mkdir(parents=True, exist_ok=True)
+                with (LOG_DIR / "engine-errors.log").open("a", encoding="utf-8") as log:
+                    log.write(f"{now()} {app}: {exc!r}\n")
+            except OSError:
+                pass
+            bump("failed")
+            update(app, status="failed", message=f"внутренняя ошибка: {exc}"[:120],
+                   progress=100, phase="")
+
+    from concurrent.futures import ThreadPoolExecutor
+    non_dashboard = [app for app in apps if app not in DASHBOARD_APPS]
+    dashboard_apps = [app for app in apps if app in DASHBOARD_APPS]
+    if parallel > 1 and len(non_dashboard) > 1:
+        with ThreadPoolExecutor(max_workers=parallel) as pool:
+            futures = [pool.submit(run_app, app) for app in non_dashboard]
+            for future in futures:
+                future.result()
+    else:
+        for app in non_dashboard:
+            run_app(app)
+    for app in dashboard_apps:
+        run_app(app)
+
+    kuma = containers.get("uptimekuma") or {}
+    if kuma.get("ctid") and pct_status(int(kuma["ctid"])) is not None:
+        ok_kuma, kuma_message = configure_uptimekuma(
+            int(kuma["ctid"]), containers, host, catalog)
+        if not ok_kuma:
+            try:
+                with (LOG_DIR / "uptimekuma-monitors.log").open("a", encoding="utf-8") as log:
+                    log.write(f"{now()} {kuma_message}\n")
+            except OSError:
+                pass
+
+    ne_info = containers.get("nextexplorer") or {}
+    if ne_info.get("ctid") and pct_status(int(ne_info["ctid"])) is not None:
+        mount_credentials_dir(int(ne_info["ctid"]))
+    cred_entries = provision_credentials(containers, catalog)
+    state["credentials"] = cred_entries
+
+    dashy = containers.get("dashy") or {}
+    if dashy.get("ctid") and pct_status(int(dashy["ctid"])) is not None:
+        sync_containers(containers, catalog)
+        message = configure_dashy(int(dashy["ctid"]), containers, host, catalog)
+        update("dashy", message=((dashy.get("message") or "") + "; " + message).strip("; "))
+    state["links"] = {
+        "dashboard": ((containers.get("dashy") or {}).get("url")
+                      if "dashy" in apps else None),
+        "proxmox": f"https://{host}:8006" if host else None,
+    }
+    with STATE_LOCK:
+        recalc_locked()
+        state["progress"] = 100
+        state["eta_seconds"] = 0
+        state["running"] = False
+        state["finished_at"] = now()
+        write_state(state)
+    print(json.dumps(state["summary"], ensure_ascii=False))
+    return 0 if state["summary"]["failed"] == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+

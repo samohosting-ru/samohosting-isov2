@@ -1,0 +1,71 @@
+Proxmox Selfhosting Edition ISO v2
+==================================
+
+Copyright (C) 2026 samohosting.ru
+
+This project is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version.
+
+See LICENSE for the full license text (AGPL-3.0-or-later).
+
+Third-party components
+----------------------
+
+1. Proxmox Virtual Environment (Proxmox VE)
+   Copyright (C) Proxmox Server Solutions GmbH and contributors.
+   License: GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later).
+
+   The project builds an installation ISO based on the official Proxmox VE ISO
+   and redistributes its packages without modifying Proxmox source code.
+   Package-specific copyright and license notices are preserved in the
+   installed system under /usr/share/doc/<package>/copyright.
+
+   Sources:  https://git.proxmox.com/
+   Downloads: https://www.proxmox.com/en/downloads
+
+   Debian base packages and applications installed at runtime keep their own
+   licenses (GPL-2.0, Apache-2.0, MIT, BSD and others); see the corresponding
+   package metadata and upstream projects.
+
+2. Proxmox VE Helper-Scripts (community-scripts/ProxmoxVE)
+   Copyright (c) 2021-2026 tteck | community-scripts ORG
+   Source: https://github.com/community-scripts/ProxmoxVE
+   License: MIT (full text below).
+
+   The project does not fork or modify the helper scripts. Pinned raw scripts
+   are fetched from upstream at install time. The application catalog snapshot
+   is derived from the upstream repository metadata with attribution.
+
+MIT License
+-----------
+
+Copyright (c) 2021-2026 tteck | community-scripts ORG
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Trademarks
+----------
+
+Proxmox is a registered trademark of Proxmox Server Solutions GmbH.
+"Proxmox Selfhosting Edition ISO v2" is an independent community project and
+is not affiliated with, endorsed by, or sponsored by Proxmox Server Solutions
+GmbH. Other product names mentioned in this repository are trademarks of their
+respective owners.

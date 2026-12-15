@@ -1,0 +1,45 @@
+# build.toml — единственный файл, который правит мейнтейнер (см. PROJECT_DESCRIPTION §9).
+# На этапе S0/S1 devlab рендерит из него answer.toml; позже этот же рендер станет блоком build/answer.
+# Значения ниже — лабораторные: статический адрес из пула нагрузок, установка в VM.
+
+[identity]
+hostname   = "pve-samohosting"
+domain     = "home.arpa"
+timezone   = "Europe/Moscow"
+admin_email = "root@home.arpa"
+
+[access]
+# Лабораторный пароль: фиксированный, вшивается в ISO. Для релизной сборки — "generate".
+# Помнить: ISO с фиксированным паролем считается чувствительным артефактом.
+root_password = "samohosting"
+root_ssh_keys = []              # для devlab ключ подставляется через --ssh-pubkey-file
+
+[storage]
+filesystem = "ext4"
+disk       = "sda"              # virtio-scsi диск в лабораторной VM
+
+[network]
+mode    = "static"
+cidr    = "192.168.1.240/24"
+gateway = "192.168.1.1"
+dns     = ["192.168.1.1"]
+mac     = "BC:24:11:5E:1F:90"   # фиксируем, чтобы фильтр answer-файла был детерминирован
+
+[stack]
+ip_base   = "192.168.1.200"
+dashboard = "homepage"
+preset    = "starter-lab"
+
+[catalog]
+upstream       = "community-scripts/ProxmoxVE"
+ref            = "2026.11.0"
+refresh        = "on-first-boot"
+offline_bundle = false
+presets_url    = "https://raw.githubusercontent.com/samohosting-ru/samohosting-isov2/main/dist/presets.toml"
+
+[wizard]
+# Откуда firstboot-хук/лаунчер забирает TUI и движок. Меняется без пересборки
+# логики: достаточно обновить файлы по этим URL (или заменить ссылки и пересобрать ISO).
+tui_url    = "https://raw.githubusercontent.com/samohosting-ru/samohosting-isov2/main/dist/wizard-tui.py"
+engine_url = "https://raw.githubusercontent.com/samohosting-ru/samohosting-isov2/main/dist/install-engine.py"
+catalog_url = "https://raw.githubusercontent.com/samohosting-ru/samohosting-isov2/main/dist/catalog.json"

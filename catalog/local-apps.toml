@@ -1,0 +1,18 @@
+# Приложения, которых нет в community-scripts: их ставит сам движок.
+# Формат совпадает с полями snapshot-каталога, чтобы wizard и fit-gate
+# работали с ними как с обычными приложениями.
+
+[[app]]
+id = "samba"
+name = "SMB Share (Samba)"
+type = "ct"
+group = "files"
+tags = ["files", "smb", "storage"]
+upstream = "local/dockge-stack-samba"
+privileged = false
+
+[app.resources]
+cores = 2
+ram_mb = 1024
+disk_gb = 4
+estimated = false

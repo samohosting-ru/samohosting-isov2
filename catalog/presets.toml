@@ -1,0 +1,68 @@
+# Пресеты Proxmox Samohosting Edition.
+# Правьте этот файл в репозитории — wizard забирает его по ссылке при каждом старте
+# и по клавише R. Пересобирать ISO для изменения состава не нужно.
+#
+# Обязательные поля пресета: id, name, apps.
+# Пресет samohosting-home показывается первым пунктом меню и запускается по таймеру.
+
+version = 1
+updated = "2026-12-13"
+
+[[preset]]
+id = "samohosting-home"
+name = "Домашняя лаборатория by samohosting.ru"
+pitch = "Стартовый набор от samohosting.ru: медиа, файлы и SMB-папка, магазин приложений, Docker-стеки, дашборд и торренты."
+min_ram_gb = 8
+recommended_ram_gb = 16
+min_cores = 4
+min_disk_gb = 128
+apps = ["uptimekuma", "jellyfin", "runtipi", "dockge", "samba", "nextexplorer", "qbittorrent", "dashy"]
+
+[[preset]]
+id = "starter-lab"
+name = "Домашняя лаборатория"
+pitch = "Базовый набор: DNS и блокировка рекламы, фото, медиа, мониторинг и дашборд."
+min_ram_gb = 8
+recommended_ram_gb = 16
+min_cores = 4
+min_disk_gb = 128
+apps = [
+  "adguard",
+  "immich",
+  "jellyfin",
+  "uptimekuma",
+  "homepage",
+]
+
+[[preset]]
+id = "media"
+name = "Медиа-сервер"
+pitch = "Кино и сериалы: Jellyfin, автоматика *arr и торрент-клиент."
+min_ram_gb = 8
+recommended_ram_gb = 16
+min_cores = 4
+min_disk_gb = 256
+apps = [
+  "jellyfin",
+  "sonarr",
+  "radarr",
+  "prowlarr",
+  "bazarr",
+  "qbittorrent",
+  "jellyseerr",
+]
+
+[[preset]]
+id = "developer"
+name = "Разработчик"
+pitch = "Git-сервер, удалённая разработка, база данных и мониторинг."
+min_ram_gb = 8
+recommended_ram_gb = 16
+min_cores = 4
+min_disk_gb = 100
+apps = [
+  "forgejo",
+  "coder",
+  "postgresql",
+  "grafana",
+]

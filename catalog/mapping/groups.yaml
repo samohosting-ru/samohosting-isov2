@@ -1,0 +1,54 @@
+# Соответствие тегов upstream группам меню.
+# Порядок важен: первая группа, у которой найден тег, забирает приложение.
+groups:
+  - id: photos
+    name: Фото
+    tags: [photos, photo]
+  - id: media
+    name: Медиа
+    tags: [media, music, streaming, arr, torrent, downloader, download, download-utility,
+           youtube, gaming, nvr, dvr, video, audiobook, podcast, radio, iptv, game-server]
+  - id: files
+    name: Файлы и бэкап
+    tags: [files, file, backup, sync, sharing, storage, cloud, archive, file-sharing,
+           object-storage]
+  - id: home
+    name: Дом
+    tags: [smarthome, iot, mqtt, automation, zigbee, zwave, matter, home, plants,
+           ambient-lightning]
+  - id: network
+    name: Сеть и DNS
+    tags: [network, dns, adblock, proxy, webserver, vpn, tunneling, caching, search, web,
+           tailscale, headscale]
+  - id: dev
+    name: Разработка
+    tags: [database, db, git, docker, ai, llm, dev, development, code, cms, ci, api,
+           gitea, mirror]
+  - id: monitoring
+    name: Мониторинг
+    tags: [monitoring, analytics, logs, metrics, uptime, watcher, logging]
+  - id: security
+    name: Безопасность
+    tags: [security, auth, authenticator, 2fa, password, secrets, firewall, privacy,
+           identity-provider, acme, certificates, ssl, access-management, ldap, pam,
+           bastion-host, whistleblowing-software]
+  - id: productivity
+    name: Продуктивность
+    tags: [notes, documents, document, docs, documentation, pdf, pdf-editor, ebooks,
+           books, book, library, productivity, finance, business, dashboard, bots,
+           tasks, crm, wiki, chat, mail, email, smtp, webmail, collaboration,
+           project-management, asset-management, inventory, erp, management,
+           frontend, diagrams, recipes, food, health, baby, sport, traveling,
+           flights, gps, location, tracking, notification, forum, matrix, dav,
+           pbx, telephone, voip, bookmark, converter, rss, rss-reader, writing,
+           ebook, irc, maps, fediverse, social, 3d-printing, calendar, todo-app,
+           cocktails, drinks, organizer, localization, task-scheduler, notifications,
+           reader, time-tracking, forms, feedback, survey, helpdesk, ticketing,
+           newsletter, car, vehicle, grocery, household, spellcheck]
+  - id: infra
+    name: Инфраструктура
+    tags: [os, proxmox, virtualization, infrastructure, ups, system, hardware, panel,
+           server, pxe-tool]
+  - id: other
+    name: Другое
+    tags: []

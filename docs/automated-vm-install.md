@@ -1,0 +1,335 @@
+# Автоматическая установка PVE в виртуальную машину (S0/S1)
+
+Рабочий документ devlab. Отвечает на вопрос: «как мы собираем установочный ISO и как
+убеждаемся, что автоустановка реально прошла». Отсылаться сюда можно из задач, коммитов
+и обсуждений; всё, что здесь описано, воспроизводится командами из `devlab/`.
+
+Статус: S0 (VM и консоль) + S1 (answer-файл, firstboot-хук, ассерты).
+Не входит: каталог, planner, wizard, дашборд — это S2–S4.
+
+---
+
+## 1. Что именно автоматизируется
+
+Два разных действия, которые легко перепутать:
+
+| Шаг | Что берём | Что доказываем |
+|---|---|---|
+| **S0 — база** | официальный `proxmox-ve_9.2-1.iso` | VM вообще стартует с ISO, установщик доходит до конца, хост грузится |
+| **S1 — наш ISO** | официальный ISO + `answer.toml` + firstboot-хук через `proxmox-auto-install-assistant` | установка идёт без единого нажатия и заканчивается нашим кодом первого запуска |
+
+`devlab/run.sh` делает сразу S1 на чистой VM. Стоковый ISO отдельно гонять не нужно —
+он всё равно скачивается и проверяется как вход S1.
+
+Важно: сторонние «one-click» образы не используются. Всё собирается из официального ISO
+с нашим answer-файлом, поэтому мы контролируем каждое поле установки.
+
+## 2. Поток
+
+```
+build.toml ──render-answer.py──► answer.toml ──validate-answer──► ok
+                                                   │
+proxmox-ve_9.2-1.iso (sha256) ──prepare-iso──► selfhost-v2-dev.iso (+ answer + hook)
+                                                   │
+                                          qm create/start (OVMF, virtio-scsi)
+                                                   │
+                                     автоустановка, reboot-mode = power-off
+                                                   │
+                                     qm set --boot order=scsi0; qm start
+                                                   │
+                            firstboot hook: маркер + отчёт + консольный wizard
+                                                   │
+                                   assert.sh ──► evidence.json + скриншот
+```
+
+## 3. Файлы и роли
+
+| Файл | Роль |
+|---|---|
+| `build.toml` | единственный файл, который правит мейнтейнер: FQDN, доступ, ФС, сеть, MAC |
+| `devlab/config.sh` | параметры этой VM: VMID, RAM/CPU/диск, сторадж, бридж, имена ISO |
+| `devlab/render-answer.py` | `build.toml` → `answer.toml`; подставляет root-пароль (в лаборатории фиксированный, `generate` — для релиза) и SSH-ключи |
+| `devlab/firstboot/install-firstboot.sh` | payload первого запуска: маркер, отчёт, заглушка setup-сервиса |
+| `devlab/preflight.sh` | проверки площадки, ничего не меняет |
+| `devlab/fetch-iso.sh` | скачивание официального ISO + sha256 |
+| `devlab/build-iso.sh` | ключи → answer → validate → prepare-iso → inspect-iso |
+| `devlab/create-vm.sh` | `qm create` + `qm start` |
+| `devlab/run.sh` | оркестратор: preflight → build → install → boot → assert |
+| `devlab/assert.sh` | проверки по SSH и HTTP, пишет `devlab/out/evidence.json` |
+| `devlab/screenshot.sh` | снимок экрана VM через QEMU monitor (без остановки VM) |
+| `devlab/destroy.sh` | удалить VM (`--all` — ещё и собранный ISO) |
+
+Выходные артефакты — `devlab/out/`: `answer.toml`, `evidence.json`, `checks.tsv`, скриншоты.
+
+## 4. Как запускать
+
+```bash
+cd /opt/samohosting-iso-v2
+
+bash devlab/preflight.sh          # только проверки
+bash devlab/build-iso.sh          # только собрать ISO
+bash devlab/run.sh                # чистый прогон (VMID должен быть свободен)
+bash devlab/run.sh --force        # снести предыдущую VM и прогнать заново
+bash devlab/destroy.sh            # убрать VM после разбора
+```
+
+Один прогон: сборка ISO 1–3 мин (xorriso перепаковывает ~1.7 GB), установка 2–5 мин,
+проверки — до 5 мин ожидания SSH.
+
+## 5. Что происходит по шагам
+
+### 5.1 preflight
+
+Проверяет: root, `/dev/kvm`, nested virtualization, наличие `qm`/`pvesm`/ассистента/xorriso/ssh,
+свободное место на `local` (ISO) и `local-lvm` (диск VM), что VMID свободен, что выбранный
+IP не отвечает, а MAC не занят другой VM на этом хосте (ARP-записи после удаления VM висят
+STALE и конфликтом не считаются). Любой FAIL — выход с кодом 1 до всех изменений.
+
+### 5.2 ISO
+
+Скачивается `https://enterprise.proxmox.com/iso/proxmox-ve_9.2-1.iso`, sha256 сверяется
+с опубликованным значением (`4e88fe41…6c`). Файл кладётся в `/var/lib/vz/template/iso/`
+и переиспользуется, пока хеш совпадает.
+
+### 5.3 answer.toml
+
+Генерируется из `build.toml`, вручную не правится. Ключевые решения:
+
+- `reboot-mode = "power-off"` — после установки VM выключается, а не перезагружается.
+  Это принципиально: ISO остаётся подключённым, и при обычном reboot установщик
+  запустился бы снова по кругу. Мы сами меняем boot order и стартуем диск.
+- `root-password = "samohosting"` — фиксированный пароль из `build.toml`, вшивается в ISO.
+  Осознанное упрощение лаборатории: пересборка не меняет доступ. ISO с фиксированным
+  паролем считается чувствительным артефактом; для релиза в `build.toml` ставится `generate`
+  (однократная генерация в `devlab/out/root-password`, 0600).
+- `network.source = "from-answer"` + `filter.ID_NET_NAME_MAC` — статический адрес
+  из пула нагрузок (`.200–.250`), привязка к MAC. Так адрес детерминирован, и ассерты
+  не зависят от DHCP-сервера. DHCP-режим — отдельный пункт матрицы, не первый прогон.
+- `disk-setup.filesystem = "ext4"`, `disk-list = ["sda"]` — virtio-scsi даёт ровно один
+  диск `sda`. ZFS отложен: внутри VM он медленный и добавляет переменных.
+- `[first-boot] source = "from-iso"`, `ordering = "fully-up"` — хук запускается, когда
+  `qm`/`pct`/`pvesh` уже доступны.
+
+`validate-answer` вызывается на каждом билде. Дрейф схемы ломает сборку, а не установку.
+
+### 5.4 prepare-iso
+
+```bash
+# хук рендерится render-hook.py: URL-ы из build.toml, TUI, движок,
+# пресеты и снапшот каталога вшиваются в него как fallback
+proxmox-auto-install-assistant prepare-iso proxmox-ve_9.2-1.iso \
+  --fetch-from iso --answer-file devlab/out/answer.toml \
+  --on-first-boot devlab/out/install-firstboot.sh \
+  --output /var/lib/vz/template/iso/selfhost-v2-dev.iso
+```
+
+В ISO появляется пункт «Automated Installation», который выбирается сам через 10 секунд.
+`inspect-iso` после сборки показывает, что answer и хук действительно внутри.
+
+### 5.5 VM
+
+`qm create` с параметрами: OVMF (`pre-enrolled-keys=0`), virtio-scsi-single, 40 GB на
+`local-lvm`, 16 GB RAM (нижний порог тренировки), 12 ядер, `--cpu host`, фиксированный MAC,
+последовательная консоль и QEMU agent. Загрузка — `order=ide2`.
+
+Про ядра: на время установки 4 и 12 ядер дают одинаковые 127 с (dpkg распаковывает пакеты
+почти линейно и упирается в диск), но 12 vCPU оставлены как запас для S3+, где параллельно
+живут контейнеры и вложенные VM. Это scheduling hint, а не жёсткое резервирование.
+
+### 5.6 Установка и переключение на диск
+
+`run.sh` ждёт перехода VM в `stopped` (до 20 минут). Если установщик упал, он остаётся
+на экране ошибки, VM продолжает работать — прогон завершается FAIL с подсказкой и снимком.
+После `power-off`: `qm set --boot order=scsi0`, `qm start`.
+
+### 5.7 firstboot-хук
+
+Скрипт запускается один раз пакетом `proxmox-first-boot`:
+
+1. **чинит apt-репозитории**: отключает `pve-enterprise` и `ceph` (без подписки они
+   отдают 401 и ломают `apt-get update`) и добавляет `pve-no-subscription`.
+   Решение осознанное: продукт ставится домашним пользователям без подписки;
+   у кого подписка есть — включает enterprise обратно вручную;
+2. пишет `/root/selfhost-firstboot.done` (маркер) и `/root/selfhost-firstboot.report`
+   (FQDN, ядро, `pveversion`, диски, ФС, стораджи, список apt-репозиториев);
+3. **настраивает кириллицу на консоли**: шрифт `CyrSlav-Terminus32x16` (fallback на
+   `CyrSlav-Terminus16`, `8x16`), `CODESET="CyrSlav"`, `FONTFACE="Terminus"`, затем
+   `setupcon`; путь к шрифту пишется в `/etc/samohosting_installer/console-font`.
+   Без этого русский TUI выглядит пустыми прямоугольниками (стандартный `Lat15` без кириллицы);
+4. раскладывает **fallback-копии** TUI, движка, снапшота каталога и пресетов и сохраняет
+   URL-ы обновления в `/etc/samohosting_installer/{tui,engine,catalog}.url`
+   (плюс `presets.url`, `ip.base`, `domain`);
+5. включает `selfhost-wizard-tui.service` на tty1 (веб-заглушки нет). `ExecStart` —
+   `/opt/samohosting_installer/run-wizard.sh`: перед запуском TUI он пытается обновить
+   `wizard-tui.py`, `install.py` и `catalog.json` по URL из `/etc/samohosting_installer/*.url`,
+   проверяет Python-синтаксис и JSON, а при недоступности источника оставляет встроенные
+   файлы. Журнал обновлений — `/var/log/samohosting_installer-update.log`;
+6. **забирает консоль tty1**: `getty@tty1.service` выключается, `selfhost-wizard-tui.service`
+   запускает полноэкранный TUI на `/dev/tty1`. Стандартный PVE welcome и login на tty1
+   больше не появляются;
+7. всё логирует в `/var/log/selfhost-firstboot.log`.
+
+Ограничения ассистента: файл ≤ 1 MiB, обязателен shebang, доступны только интерпретаторы,
+которые есть в свежеустановленной системе. Поэтому хук генерирует файлы сам, а не тащит их с собой.
+Сейчас рендер хука — около 408 КБ (TUI, движок, снапшот каталога и пресеты помещаются с запасом).
+
+### 5.7.1 Доставка wizard, движка и каталога с GitHub
+
+Код wizard и движок не «прибиты» к ISO: образ содержит только launcher и fallback-копии,
+а актуальные файлы забираются с GitHub по URL из `build.toml`:
+
+```toml
+[catalog]
+presets_url = "https://raw.githubusercontent.com/<org>/<repo>/<branch-or-sha>/presets.toml"
+
+[wizard]
+tui_url     = "https://raw.githubusercontent.com/<org>/<repo>/<branch-or-sha>/wizard-tui.py"
+engine_url  = "https://raw.githubusercontent.com/<org>/<repo>/<branch-or-sha>/install-engine.py"
+catalog_url = "https://raw.githubusercontent.com/<org>/<repo>/<branch-or-sha>/catalog.json"
+```
+
+- В `raw`-URL можно указать ветку (`main`) или пин-коммит (`<sha>`) — от этого
+  зависит, обновляется ли установка сама или требует пересборки ISO.
+- **Обновление без пересборки ISO**: правим файлы в репозитории GitHub → при следующем
+  запуске `selfhost-wizard-tui.service` (перезагрузка/рестарт) launcher обновит TUI,
+  движок и каталог; перед стартом установки TUI дополнительно обновляет движок из
+  `engine.url` (с проверкой синтаксиса; при сбое остаётся текущий файл).
+- **Миграция на другой репозиторий/URL**: меняем URL в `build.toml` и пересобираем ISO.
+  В ISO попадают новые значения, хук записывает их в `/etc/samohosting_installer/*.url`
+  (уже существующие локальные `.url` сохраняются — их можно поправить руками или удалить).
+- **Публикация файлов**: `bash devlab/build-dist.sh` собирает
+  `dist/` (`wizard-tui.py`, `install-engine.py`, `catalog.json`,
+  `presets.toml`). Движок в dist уже отрендерен (подставлен JS мониторов Uptime Kuma).
+  Эти четыре файла кладутся в корень выбранной ветки GitHub.
+- **Офлайн/недоступный GitHub**: launcher делает одну попытку с короткими таймаутами
+  (`--connect-timeout 3 --max-time 10`), затем TUI стартует на встроенных копиях.
+  `catalog.json` и пресеты также лежат в хуке; установка не зависит от сети для старта UI.
+- **Локальная проверка URL**: журнал `/var/log/samohosting_installer-update.log` показывает
+  `updated ... from ...` или `update failed: ...`; проверка выполняется заменой URL на
+  тестовый HTTP-сервер (см. `docs/testing.md`).
+
+Консоль после установки: `selfhost-wizard-tui.service` держит `TTYPath=/dev/tty1` и
+`Conflicts=getty@tty1.service`. Аварийный вход не теряется: `Ctrl+Alt+F2`…`F6` поднимают
+обычный getty по требованию, плюс работает SSH. Вернуть PVE-login:
+`systemctl enable --now getty@tty1 && systemctl disable --now selfhost-wizard-tui`.
+
+### 5.8 Ассерты
+
+`assert.sh` ждёт SSH (не дольше 5 минут), причём сверяет `hostname -f` с ожидаемым FQDN —
+чтобы не принять за нашу VM чужой хост на том же адресе. Отдельно ждёт firstboot-хук
+(маркер, до 3 минут): `fully-up` наступает **позже** SSH, и без этого
+ожидания проверки гоняются раньше, чем сервис успел стартовать. Затем проверки:
+
+| Проверка | Критерий |
+|---|---|
+| `ssh` | вход по ключу `devlab/keys/devlab_ed25519` |
+| `fqdn` | совпадает с `build.toml` |
+| `pve_version` | `pve-manager/9.2…` |
+| `firstboot_marker` | `/root/selfhost-firstboot.done` существует и непуст |
+| `firstboot_report` | отчёт хука записан |
+| `wizard_tui` | `selfhost-wizard-tui.service` активен (консоль занята wizard) |
+| `getty_tty1` | `getty@tty1.service` выключен — PVE-login на tty1 не появляется |
+| `pve_storage` | `local-lvm` в статусе `active` |
+| `root_fs` | `df /` отвечает |
+| `boot_order` | `boot: order=scsi0` (а не ISO) |
+| `vm_mac` | MAC в конфиге VM совпадает с `build.toml` |
+
+Результат — `devlab/out/evidence.json`: время, VMID, IP, FQDN, список проверок, путь
+к скриншоту. Скриншоты: `install-progress` (середина установки), `after-boot` (консоль
+установленной системы), при провале — `install-failed`. Снимаются через QMP-сокет
+`/var/run/qemu-server/<vmid>.qmp` командой `screendump`; VM при этом продолжает работать.
+
+## 6. Ручная проверка
+
+```bash
+qm terminal 900                     # консоль VM (Ctrl+O)
+qm config 900                       # диск, сеть, boot order
+ssh -i devlab/keys/devlab_ed25519 root@192.168.1.240
+  cat /root/selfhost-firstboot.report
+  systemctl status selfhost-wizard-tui
+```
+
+Скриншот без SSH: `bash devlab/screenshot.sh manual` → PNG в `devlab/out/`.
+
+## 7. Почему bash, а не «нормальный язык»
+
+Граница проходит по типу работы, а не по вкусу:
+
+| Слой | Язык | Почему |
+|---|---|---|
+| Сборка ISO, `qm`, проверки площадки, ассерты | bash | это последовательность вызовов CLI; `qm`/`pvesm`/`ssh` — уже shell-инструменты |
+| answer-файл, каталог, planner, fit-математика, движок, wizard | Python | TOML/JSON, схемы, HTTP, тесты; на bash это превращается в quoting-ад ради quoting-ада |
+
+Правило: bash-скрипт — до ~200–300 строк и без структур данных; как только нужен разбор
+JSON, словари или сервер — Python. `render-answer.py` — первый кусок будущего блока
+`build/answer`; `devlab/*.sh` — обвязка площадки, которая позже станет `devlab/` из
+`docs/architecture.md`.
+
+## 8. Типичные отказы
+
+| Симптом | Причина | Что смотреть |
+|---|---|---|
+| VM долго `running`, потом таймаут | установщик показал ошибку и ждёт | скриншот `install-failed`, `qm terminal 900` |
+| `reboot-mode` не сработал, VM перезагрузилась в установщик | в answer нет `power-off` | `inspect-iso`, `devlab/out/answer.toml` |
+| SSH не поднимается | фильтр NIC не совпал, IP занят, сеть VM не сконфигурирована | `qm terminal`, `ip a` в консоли, `ping 192.168.1.240` |
+| «отвечает чужой хост» | адрес занят другой машиной | выбрать свободный `cidr` в `build.toml` |
+| маркера firstboot нет | хук не включён/не выполнился | `journalctl -u proxmox-first-boot`, `/var/log/selfhost-firstboot.log` |
+
+| `prepare-iso` падает на validate | разошлась схема answer | вывод `validate-answer`, версия ассистента |
+
+## 9. Результаты контрольного прогона
+
+Прогон 2026-12-13 на `pve-samohosting` (Ryzen 7 8745H, 16 потоков, 93 GB RAM), VMID 900:
+
+| Параметр | Значение |
+|---|---|
+| Установка | **127 с** до `power-off`; на 4 и на 12 ядрах одинаково — узкое место не CPU, а распаковка пакетов и диск |
+| Система | Proxmox VE 9.2.2, ядро 7.0.2-6-pve, 16 GB RAM, 12 vCPU |
+| Проверки | 13/13 `ok`, `evidence.json` → `"passed": true` (включая `wizard_tui` и `getty_tty1`) |
+| Диск VM | 40 GB: root 18 GB (13 GB свободно), `local-lvm` ~18 GB |
+| Артефакты | `install-progress-*.png`, `after-boot-*.png`, `evidence.json`, `checks.tsv` |
+
+Что видно на скриншотах: середина установки (88–90%, `configuring proxmox-first-boot:amd64` —
+хук действительно внутри ISO) и консоль после загрузки: на tty1 сразу наш wizard
+(русские подписи, шрифт `CyrSlav-Terminus`), без PVE welcome и login.
+
+Что поймали на первом прогоне (уже исправлено):
+
+1. **Гонка `fully-up` против SSH.** Ассерт успевал проверить маркер раньше, чем
+   firstboot-хук выполнялся. Теперь `assert.sh` отдельно ждёт маркер и HTTP 200.
+2. **Формат `qm config`.** `boot:` приходит как `order=scsi0`, а MAC — как `virtio=<mac>`,
+   а не `macaddr=`. Проверки парсили не то.
+3. **STALE ARP после `destroy`.** Проверка «MAC свободен» падала на остатке ARP-таблицы;
+   заменена на проверку занятости MAC другой VM.
+
+4. **Кириллица на VGA-консоли.** Русский текст отображался пустыми прямоугольниками:
+   стандартный `Lat15` не содержит Cyrillic-глифов. Хук переключает консоль на
+   `CyrSlav-Terminus16` и фиксирует это в `console-setup`.
+
+5. **Отсутствующий `/opt/samohosting_installer` на свежей системе.** В быстром цикле каталог случайно
+   создавал `push.sh`, поэтому хук падал только после установки из ISO. Теперь хук делает
+   `install -d /opt/samohosting_installer` до записи файлов.
+
+6. **deb822 и пустая строка.** `printf '\nEnabled: false'` создавал в `.sources` новый
+   stanza без `Types` — apt падал с `Malformed stanza 2`. Теперь `Enabled: false`
+   дописывается без пустой строки, а `pveversion` в ассертах опрашивается с ретраем.
+
+Про предупреждение thin-pool: это не нехватка места для VM. `qm create` ругается на
+**переподписку** тонких томов: суммарный заявленный размер всех thin-LV (957 GiB) больше
+физического пула `pve/data` (816 GiB). Реально занято 70% пула, свободно ~242 GiB —
+хватает примерно на шесть VM по 40 GB, а прогоны идут последовательно. `VFree 16 GiB`
+в VG — это свободное место вне пула (root 96 GB + swap 8 GB + pool 816 GB), к диску VM
+отношения не имеет. Действий не требует; следить за `Data%` пула.
+
+## 10. Границы этого шага
+
+Не проверяется и сознательно отложено:
+
+- DHCP-режим и DHCP-резервации (сейчас статика из answer);
+- ZFS/btrfs, swap-политики, `maxroot`/`maxvz`;
+- матрица 8/16/32 GB и несколько NIC;
+- Secure Boot (`pre-enrolled-keys=1`) и подпись ISO;
+- офлайн-бандл и шаблоны LXC;
+- поведение на bare metal с реальными NIC и GPU.
+
+Всё это — следующие срезы и отдельные прогоны в `devlab`, а не повод усложнять S1.

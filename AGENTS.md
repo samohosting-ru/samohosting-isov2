@@ -1,0 +1,98 @@
+# AGENTS.md — samohosting-iso-v2
+
+Контекст проекта, который нужно учитывать без напоминаний.
+
+Сервер: `pve-samohosting`, Proxmox VE 9.2.20 (Debian 13), x86_64, 16 потоков, 93 GB RAM.
+Работа идёт под **root**; деструктивные операции на хосте (`pct/qm destroy`, диски, `/etc/pve`,
+сеть) — только после явного подтверждения. Временные файлы — в `/tmp/opencode`.
+Лабораторная VM проекта — VMID 900 (`pve-samohosting`), 16 GB RAM, 12 vCPU, снапшот `golden`.
+
+Источники истины:
+`PROJECT_DESCRIPTION.md` (требования, v1.1 draft), `docs/architecture.md` (декомпозиция, на русском),
+`docs/automated-vm-install.md` (автоустановка PVE в VM на S0/S1, скрипты `devlab/`),
+`docs/dev-loop.md` (быстрый цикл разработки без пересборки ISO: base/reset/push),
+`docs/catalog-upstream.md` (что даёт Community Scripts: скрипты, теги, метаданные сайта),
+`docs/catalog.md` (реализация каталога S2: build.py, маппинг, пресеты, снапшот),
+`docs/wizard.md` (вход в wizard, проверка сети, структура меню),
+`docs/network-requirements.md` + `docs/upstream-hosts.txt` (внешние ресурсы установки),
+`docs/proxy.md` (прокси: SOCKS5/HTTP, применение к apt и контейнерам),
+`docs/layout.md` (карта: что лежит в репозитории, что — в установленной системе),
+`docs/testing.md` (что и как тестируем: L0–L4, автотест UI, матрица установок),
+`docs/dashboard.md` (Dashy: порядок установки, конфиг из GitHub, подстановка IP),
+`docs/smb-share.md` (общая папка /mnt/smb_share, стек Samba в Dockge, торренты),
+`docs/uptime-kuma.md` (автосоздание админа и мониторов установленных сервисов),
+`docs/credentials.md` (пароли приложений: автосоздание, файл, ссылка в nextExplorer),
+`docs/performance.md` (параллельная установка; APT-кэшер убран — хост не модифицируем).
+
+## Что это за проект
+
+**Proxmox Selfhosting Edition ISO v2** — загрузочный USB-образ, который превращает голую x86-64
+машину в готовый домашний сервер за один заход: unattended-установка Proxmox VE, каталог
+Community Helper Scripts, рекомендованный пресет, проверка ресурсов, автоматический деплой LXC/VM
+и преднастроенный дашборд (Homepage, альтернатива Homarr).
+
+- Каноническое имя/каталог: `Proxmox_samohosting_edition_iso_v2`, версия проекта 2.0.
+- Не связан с Proxmox Server Solutions GmbH; upstream не форкаем и не зеркалируем — потребляем
+  `community-scripts/ProxmoxVE`, пиним ревизию.
+- Definition of done: холодная загрузка → рабочий дашборд ≤ 45 минут, ноль команд в терминале.
+- Не в scope: кластеризация/HA/Ceph, k8s, fleet management, удалённый доступ (только документация),
+  произвольное железо и 32-bit.
+
+## Инварианты архитектуры (нарушать нельзя)
+
+1. **Хост меняет только `engine`.** Wizard, CLI и build не вызывают `pct`/`qm`/`pvesh` напрямую.
+2. **`planner` не знает про Proxmox** — вход `facts.json` + `catalog.json`, чистые функции.
+3. **Fit-gate пересчитывается внутри `engine` непосредственно перед созданием**, UI-вердикту не доверяем.
+4. **`catalog` и `planner` — чистые функции**; сеть/диск/CLI только в адаптерах (`sync`, `pve`, `upstream`).
+5. Никаких модулей-помоек (`utils`, `common`, `models`, `helpers`). Дробим по границе отказа.
+6. Снапшот каталога генерируется на сборке — руками не правится. Апп, которого нет в маппинге,
+   попадает в «Other», а не исчезает.
+7. Деплой идемпотентен и журналируется (`/var/lib/samohosting_installer/journal.jsonl` + state), повторный запуск
+   чинит, а не дублирует.
+
+## Блоки (docs/architecture.md, ~15 штук)
+
+`contracts` (JSON Schema + `pins.lock`) · `platform/pve` (capability matrix, эталонный answer) ·
+`catalog` (discover→normalize→enrich→group→validate) · `planner` (resolve/fit/ipam/order) ·
+`render` (services.yaml, summary, credentials) · `host` (facts, netprobe) · `pve` (обёртки CLI) ·
+`upstream` (runner, capability probe) · `health` · `store` (state/journal/lock) · `engine` ·
+`wizard` (FastAPI + Jinja2/HTMX + TUI) · `cli` (`selfhost status|repair|update|catalog|destroy`) ·
+`build` (fetch/answer/payload/remaster/sign/repro) · `devlab` (base/cold, slirp/tap, assert).
+
+## Ключевая логика, которую легко сделать неправильно
+
+- **Fit-вердикты**: RAM usable = total − 1.5 GB резерв гипервизора − ZFS ARC; `tight` >80%,
+  блок >100%. Диск: `tight` >85% свободного пула. CPU: `tight` >1× потоков, блок >2×.
+  Приложение, которому не хватает ресурсов само по себе, — `does not fit` независимо от суммы.
+  Никогда не «уменьшаем» приложение молча и не прячем `tight` за дефолтом.
+- **IPAM**: пул `.200–.250` (по умолчанию), исчерпание пула падает на этапе review, а не в середине.
+- **Порядок**: волны из `after`/`requires`, параллелизм по умолчанию 2. Дашборд создаётся первым,
+  рендерится последним; упавшие сервисы идут в группу «Needs attention».
+- **Health**: `ok` / `degraded` / `failed`; контейнер запустился, но сервис не отвечает — `degraded`.
+- **Сборка**: `build.sh` из `build.toml` + `pins.lock` даёт байт-идентичный ISO; всё скачанное
+  проверяется по sha256, релиз подписывается GPG.
+- **Offline**: снапшот каталога встроен всегда; `offline_bundle = true` добавляет скрипты и шаблоны
+  (+1.5–3 GB). Футер всегда показывает коммит каталога и возраст снапшота.
+- **Репозитории после установки**: firstboot-хук отключает `pve-enterprise` и `ceph`
+  (без подписки отдают 401 и ломают apt) и включает `pve-no-subscription`.
+  `apt-get update` обязан работать сразу после установки; подписка — ручное включение.
+- **Консоль после установки**: `getty@tty1` выключен, `selfhost-wizard-tui` занимает tty1
+  (curses, русский интерфейс, шрифт `CyrSlav-Terminus32x16` с fallback). Аварийный вход —
+  `Ctrl+Alt+F2`..`F6` и SSH. Веб-заглушки на `:8000` нет.
+- **Доставка wizard/движка/каталога**: `build.toml [wizard]` задаёт `tui_url`, `engine_url`,
+  `catalog_url` (`[catalog].presets_url` — пресеты). Хук вшивает fallback-копии и пишет URL-ы
+  в `/etc/samohosting_installer/*.url`; `run-wizard.sh` и TUI обновляют файлы с GitHub при
+  старте (с проверкой синтаксиса/JSON и fallback при недоступности). Публикация без
+  пересборки ISO — `devlab/build-dist.sh` → `dist/` → GitHub; смена
+  источника — правка `build.toml` + пересборка ISO. В dist движок должен быть уже с
+  подставленным `@KUMA_MONITORS_JS@` (это делает `devlab/wizard_dist.py`).
+
+## Порядок работы
+
+Вертикальные срезы S0→S5 (devlab → answer+firstboot → catalog на снапшоте → planner+engine на одном
+приложении → дашборд/пресет → repair и инъекция отказов). До S1 UI не пишем, до S3 каталог может
+быть захардкоженным JSON.
+
+Стиль: Python 3.12, `ruff`, `shellcheck`, `yamllint`; документы и комментарии — по-русски, если
+рядом уже русский текст. Тесты: contract-тесты адаптера на фикстурах, снапшоты нормализации,
+табличные тесты fit-математики, QEMU E2E (OVMF, DHCP и static), failure injection.

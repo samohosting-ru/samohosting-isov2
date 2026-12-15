@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+*.iso
+*.log
+
+# Локальные артефакты прогонов и секреты devlab
+devlab/out/
+devlab/keys/
