@@ -126,6 +126,9 @@ def main() -> int:
                 assert "Удалите установочную флешку" in ui_text or \
                     "удалите установочную флешку" in ui_text, (name, ui_text[-600:])
                 assert "Понял, начинаем установку!" in ui_text, (name, ui_text[-600:])
+                assert "Подсказка: если после включения - не происходит продолжение" in ui_text, (name, ui_text[-800:])
+                assert "проверьте в настройках BIOS, что загрузка выбрана" in ui_text, (name, ui_text[-800:])
+                assert "с диска, который Вы выбрали на предыдущем экране." in ui_text, (name, ui_text[-800:])
                 if expect_small is True:
                     assert "Важно! выбранный диск менее размера достаточного для" in ui_text, (name, ui_text[:800])
                     assert "ручная установка выбранных приложений" in ui_text, (name, ui_text[:800])
