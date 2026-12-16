@@ -269,6 +269,26 @@ done
 
 CHOSEN="${NAMES[$SEL]}"
 
+draw_notice() {
+  {
+    printf '\033[2J\033[H'
+    printf '\033[1;33mProxmox Samohosting Edition v2\033[0m\n\n'
+    printf 'Уважаемый пользователь!\n\n'
+    printf 'Сейчас будет произведена первая часть установки ОС,\n'
+    printf 'затем ПК будет выключен.\n\n'
+    printf '\033[1;33mПосле выключения ПК:\033[0m\n'
+    printf '  - удалите установочную флешку;\n'
+    printf '  - включите ПК для продолжения установки.\n\n'
+    printf '\033[1;33m        [ Понял, начинаем установку! ]\033[0m\n'
+  } >"$TTY_DEV"
+}
+
+while :; do
+  draw_notice
+  read_key || continue
+  [ "$KEY" = "enter" ] && break
+done
+
 # Восстанавливаем консоль и убираем экран перед выводом автоустановщика.
 printf '\033[2J\033[H\033[?25h' >"$TTY_DEV"
 stty "$TTY_BACKUP" <"$TTY_DEV" 2>/dev/null || true

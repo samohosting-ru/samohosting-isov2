@@ -96,6 +96,10 @@ def main() -> int:
             assert expect_out_sub in out, (name, out)
             if expect_rc == 0:
                 assert "Продолжить" in ui_text, (name, ui_text[:200])
+                assert "первая часть установки ОС" in ui_text, (name, ui_text[-600:])
+                assert "Удалите установочную флешку" in ui_text or \
+                    "удалите установочную флешку" in ui_text, (name, ui_text[-600:])
+                assert "Понял, начинаем установку!" in ui_text, (name, ui_text[-600:])
             return ui_text
 
         auto_answer = (
@@ -109,18 +113,18 @@ def main() -> int:
             ("sdc", 4194304, 0, 1, "USB STICK"),
             ("loop0", 1024, 0, 0, "LOOP"),
         ]
-        ui = run_case("default", disks, auto_answer, [b"\r", b"\r"],
+        ui = run_case("default", disks, auto_answer, [b"\r", b"\r", b"\r"],
                       expect_out_sub='disk-list = ["sda"]')
         assert "SATA SSD MODEL" in ui and "USB STICK" not in ui
         assert "LOOP" not in ui and "Уважаемый пользователь" in ui
-        run_case("nvme", disks, auto_answer, [b"\x1b[B", b"\r", b"\r"],
+        run_case("nvme", disks, auto_answer, [b"\x1b[B", b"\r", b"\r", b"\r"],
                  expect_out_sub='disk-list = ["nvme0n1"]')
-        run_case("single", [disks[0]], auto_answer, [b"\r"],
+        run_case("single", [disks[0]], auto_answer, [b"\r", b"\r"],
                  expect_out_sub='disk-list = ["sda"]')
         explicit = (
             '[disk-setup]\nfilesystem = "ext4"\ndisk-list = ["sdb"]\n'
         )
-        run_case("explicit", disks, explicit, [b"\r"],
+        run_case("explicit", disks, explicit, [b"\r", b"\r"],
                  expect_out_sub='disk-list = ["sdb"]')
         run_case("nodisk", [], auto_answer, [b"\r"], expect_rc=1)
         print("disk-picker: все сценарии ok")
