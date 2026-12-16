@@ -104,10 +104,13 @@ class PresetsLoader(threading.Thread):
         self.results.put((status, items))
 
 
-def menu_items():
+def menu_items(disk_blocked=False):
     suffix = f" ({CATALOG_TOTAL})" if CATALOG_TOTAL else ""
+    featured = "Домашняя лаборатория by samohosting.ru"
+    if disk_blocked:
+        featured += " [недоступно: мал диск]"
     return [
-        ("featured", "Домашняя лаборатория by samohosting.ru"),
+        ("featured", featured),
         ("catalog", f"Ручной выбор приложений из каталога для установки{suffix}"),
         ("shell", "Выйти в консоль (логин Proxmox VE)"),
     ]
@@ -590,6 +593,31 @@ def guest_storage():
     return None
 
 
+def system_disk_gb():
+    """Размер физического/виртуального диска, на котором смонтирован корень /."""
+    try:
+        result = subprocess.run(
+            ["lsblk", "-b", "-J", "-o", "NAME,SIZE,TYPE,MOUNTPOINTS"],
+            capture_output=True, text=True, timeout=3,
+        )
+        data = json.loads(result.stdout or "{}")
+
+        def has_root(node):
+            mps = list(node.get("mountpoints") or [])
+            if node.get("mountpoint"):
+                mps.append(node.get("mountpoint"))
+            if "/" in mps:
+                return True
+            return any(has_root(child) for child in node.get("children") or [])
+
+        for dev in data.get("blockdevices") or []:
+            if dev.get("type") == "disk" and has_root(dev):
+                return int(dev.get("size") or 0) // (1024 ** 3)
+    except Exception:
+        pass
+    return 0
+
+
 def host_facts():
     """CPU, RAM и диск — чтобы пользователь видел, что железо определено верно."""
     cpu = os.cpu_count() or 0
@@ -616,7 +644,8 @@ def host_facts():
             disk_free_gb = usage.free // (1024 ** 3)
         except OSError:
             storage_name, disk_total_gb, disk_free_gb = "?", 0, 0
-    return cpu, mem_total_gb, mem_avail_gb, storage_name, disk_total_gb, disk_free_gb
+    return (cpu, mem_total_gb, mem_avail_gb, storage_name, disk_total_gb,
+            disk_free_gb, system_disk_gb())
 
 
 def http_ok(url, proxy=None, attempts=2, timeout=8):
@@ -683,6 +712,9 @@ def catalog_summary(catalog):
 
 
 HYPERVISOR_RESERVE_MB = 1536
+# Запас под PVE (root, swap, метаданные LVM, свободные extents) при оценке
+# достаточности системного диска для рекомендуемого набора.
+AUTO_DISK_RESERVE_GB = 32
 
 
 def preset_resources(preset, catalog):
@@ -698,13 +730,32 @@ def preset_resources(preset, catalog):
     return total
 
 
+def recommended_disk_required_gb(preset, catalog):
+    """Минимальный системный диск для набора: сумма дисков приложений + запас PVE."""
+    if not catalog or not preset:
+        return 0
+    need = preset_resources(preset, catalog).get("disk_gb") or 0
+    if need <= 0:
+        return 0
+    return int(need) + AUTO_DISK_RESERVE_GB
+
+
+def disk_shortage_blocked(preset, catalog, facts):
+    """True, если системный диск слишком мал для автоустановки базового пресета."""
+    required = recommended_disk_required_gb(preset, catalog)
+    system_disk = facts[6] if len(facts) > 6 else 0
+    if required <= 0 or system_disk <= 0:
+        return False
+    return system_disk < required
+
+
 def fit_verdict(preset, catalog, facts):
-    """Мягкая рекомендация: ничего не блокирует, сравнивает набор с железом."""
+    """Мягкая рекомендация: сравнивает набор с железом (кроме гейта автонабора)."""
     if not catalog or not preset:
         return "unknown", "Ресурсы: каталог не загружен, проверить нельзя", None
 
     need = preset_resources(preset, catalog)
-    cpu, mem_total_gb, _, _, _, disk_free_gb = facts
+    cpu, mem_total_gb, _, _, _, disk_free_gb = facts[:6]
     ram_limit = max(0, mem_total_gb * 1024 - HYPERVISOR_RESERVE_MB)
     disk_limit = max(0, disk_free_gb)
 
@@ -770,7 +821,7 @@ def draw_fit(scr, y, fit, width):
 
 
 def draw(scr, sel, msg, ip, state, failed, checked, facts, countdown=None, catalog=None,
-         fit=None):
+         fit=None, disk_blocked=False):
     scr.erase()
     h, w = scr.getmaxyx()
 
@@ -783,7 +834,7 @@ def draw(scr, sel, msg, ip, state, failed, checked, facts, countdown=None, catal
          a_accent())
     line(2, "=" * w, a_accent())
 
-    items = menu_items()
+    items = menu_items(disk_blocked)
     for i, (_, label) in enumerate(items):
         y = 4 + i
         prefix = "  > " if i == sel else "    "
@@ -795,7 +846,14 @@ def draw(scr, sel, msg, ip, state, failed, checked, facts, countdown=None, catal
             attr = a_white()
         line(y, prefix + label, attr)
 
-    if countdown is not None:
+    if disk_blocked:
+        required_disk = recommended_disk_required_gb(featured_preset(), catalog)
+        current_disk = facts[6] if len(facts) > 6 else 0
+        line(9, "  Автоустановка набора недоступна из-за размера диска.", a_error())
+        line(10, f"  Нужно не менее {required_disk} GB, диск системы: "
+                 f"{current_disk} GB.", a_error())
+        line(11, "  Установите приложения вручную в пункте 2.", a_warn())
+    if countdown is not None and not disk_blocked:
         name = featured_preset().get("name", "")
         line(9, f"  Через {countdown} с начнётся установка «{name}».", a_accent())
         line(10, "  Любая клавиша отменяет автозапуск.", a_accent())
@@ -803,7 +861,7 @@ def draw(scr, sel, msg, ip, state, failed, checked, facts, countdown=None, catal
     text = STATE_TEXT.get(state, "проверка...")
     if state == "partial" and failed:
         text += ": " + ", ".join(failed)
-    cpu, mem_total, mem_avail, storage_name, disk_total, disk_free = facts
+    cpu, mem_total, mem_avail, storage_name, disk_total, disk_free = facts[:6]
     stamp = time.strftime("%H:%M:%S", time.localtime(checked)) if checked else "-"
     short_state = {
         "online": "ок", "partial": "частично", "proxy_fail": "прокси",
@@ -827,6 +885,15 @@ def draw(scr, sel, msg, ip, state, failed, checked, facts, countdown=None, catal
         if 0 <= h - 8 < h:
             scr.addnstr(h - 8, check_x, check_msg, w - check_x - 1, a_accent())
     if fit and not checking:
+        if disk_blocked:
+            level, line1, segments = fit
+            if segments:
+                fixed = list(segments)
+                text_last, lvl_last = fixed[-1]
+                if "Установка не блокируется" in text_last:
+                    fixed[-1] = ("Автоустановка недоступна из-за размера диска.",
+                                 lvl_last)
+                fit = (level, line1, fixed)
         draw_fit(scr, h - 8, fit, w)
     line(h - 3, f"  Хост {ip}   |   Прокси: "
                 f"{redact_proxy(PROXY) or 'нет'} (P)", a_gray())
@@ -1162,6 +1229,7 @@ def main():
 
     def write_state(countdown=None):
         """Состояние для автотестов (devlab/ui-test.sh); best-effort, не мешает UI."""
+        disk_blocked = disk_shortage_blocked(featured_preset(), catalog, facts)
         if screen == "main":
             fit_level = fit_verdict(featured_preset(), catalog, facts)[0] if main_sel == 0 else None
         elif screen in ("preset_detail", "categories", "apps", "search", "selected"):
@@ -1172,7 +1240,7 @@ def main():
             fit_level = None
         data = {
             "screen": screen,
-            "menu": [label for _, label in menu_items()],
+            "menu": [label for _, label in menu_items(disk_blocked)],
             "menu_sel": main_sel,
             "preset_sel": preset_sel,
             "cat_sel": cat_sel,
@@ -1189,6 +1257,9 @@ def main():
             "presets_status": PRESETS_STATUS,
             "presets_count": len(PRESETS),
             "debug_view": bool(screen == "install" and install_debug),
+            "disk_blocked": disk_blocked,
+            "system_disk_gb": facts[6] if len(facts) > 6 else 0,
+            "required_disk_gb": recommended_disk_required_gb(featured_preset(), catalog),
         }
         try:
             tmp = STATE_FILE + ".tmp"
@@ -1202,10 +1273,12 @@ def main():
     start_presets()
     try:
         while True:
+            disk_blocked = disk_shortage_blocked(featured_preset(), catalog, facts)
             write_state(last_countdown)
             if screen == "main":
                 countdown = None
-                if not autostart_cancelled and state in ("online", "partial"):
+                if (not disk_blocked and not autostart_cancelled
+                        and state in ("online", "partial")):
                     if autostart_deadline is None:
                         autostart_deadline = time.time() + 10
                     countdown = max(0, int(math.ceil(autostart_deadline - time.time())))
@@ -1214,7 +1287,7 @@ def main():
                 last_countdown = countdown
                 fit = fit_verdict(featured_preset(), catalog, facts) if main_sel == 0 else None
                 draw(scr, main_sel, msg, ip, state, failed, checked, facts, countdown,
-                     catalog, fit)
+                     catalog, fit, disk_blocked)
             elif screen == "preset_detail":
                 apps_map = app_by_id(catalog)
                 rows, unknown = [], 0
@@ -1393,13 +1466,17 @@ def main():
                     elif state == "partial":
                         msg = "Нет доступа: " + ", ".join(failed) + ". Установка может не пройти."
                     elif key == "featured":
-                        current_preset = featured_preset()
-                        selected = set(current_preset.get("apps") or [])
-                        selection_origin = "preset"
-                        selection_back = "preset_detail"
-                        app_sel = 0
-                        app_scroll = 0
-                        screen = "preset_detail"
+                        if disk_blocked:
+                            msg = ("Недоступно из-за размера диска. "
+                                   "Установите приложения вручную в пункте 2.")
+                        else:
+                            current_preset = featured_preset()
+                            selected = set(current_preset.get("apps") or [])
+                            selection_origin = "preset"
+                            selection_back = "preset_detail"
+                            app_sel = 0
+                            app_scroll = 0
+                            screen = "preset_detail"
                     elif key == "catalog":
                         if selection_origin != "manual":
                             selected = set()

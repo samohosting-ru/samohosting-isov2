@@ -35,7 +35,17 @@ proxmox-auto-install-assistant prepare-iso "$ISO_DIR/$SRC_ISO" \
 # --- Экран подтверждения/выбора диска перед автоустановкой -------------------
 # Штатного pre-install хука в Proxmox auto-installer нет, поэтому в initrd
 # подменяем proxmox-fetch-answer обёрткой, а сам скрипт кладём в корень ISO.
-PICKER="$DEVLAB_DIR/firstboot/disk-picker.sh"
+PICKER="$OUT_DIR/disk-picker.sh"
+python3 - "$DEVLAB_DIR" "$PICKER" <<'PICKER_RENDER'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from wizard_dist import recommended_disk_required_gb, render_disk_picker
+out = Path(sys.argv[2])
+out.write_text(render_disk_picker())
+out.chmod(0o755)
+print(f"disk-picker: порог рекомендуемого диска {recommended_disk_required_gb()} GB")
+PICKER_RENDER
 PATCHED_INITRD="$OUT_DIR/initrd-picker.img"
 python3 "$DEVLAB_DIR/patch-initrd.py" \
   --source-iso "$ISO_DIR/$SRC_ISO" \

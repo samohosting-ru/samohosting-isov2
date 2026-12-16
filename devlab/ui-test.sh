@@ -69,6 +69,7 @@ fi
 echo "== меню =="
 check_state screen main "главное меню"
 check_state menu_sel 0 "по умолчанию выбран первый пункт"
+check_state disk_blocked False "системный диск проходит порог автоустановки"
 if [[ "$(state_get menu)" == *"Домашняя лаборатория by samohosting.ru"* ]]; then
   ok "пункт «Домашняя лаборатория by samohosting.ru» есть"
 else

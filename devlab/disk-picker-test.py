@@ -49,7 +49,8 @@ def main() -> int:
 
         def run_case(name: str, disks: list, answer: str, keys: list,
                      expect_rc: int | None = 0, expect_out_sub: str = "",
-                     ipv4: str = "192.168.1.50", blocked: bool = False) -> str:
+                     ipv4: str = "192.168.1.50", blocked: bool = False,
+                     expect_small: bool | None = None) -> str:
             sysb = base / f"sys-{name}"
             sysb.mkdir()
             for d in disks:
@@ -125,6 +126,11 @@ def main() -> int:
                 assert "Удалите установочную флешку" in ui_text or \
                     "удалите установочную флешку" in ui_text, (name, ui_text[-600:])
                 assert "Понял, начинаем установку!" in ui_text, (name, ui_text[-600:])
+                if expect_small is True:
+                    assert "Важно! выбранный диск менее размера достаточного для" in ui_text, (name, ui_text[:800])
+                    assert "ручная установка выбранных приложений" in ui_text, (name, ui_text[:800])
+                elif expect_small is False:
+                    assert "ручная установка выбранных приложений" not in ui_text, (name, ui_text[:800])
             return ui_text
 
         auto_answer = (
@@ -132,25 +138,29 @@ def main() -> int:
             '# selfhost-disk-auto\nfilter.DEVNAME = "/dev/[nsv]*"\n'
         )
         disks = [
-            ("sda", 8388608, 0, 0, "SATA SSD MODEL"),
-            ("nvme0n1", 104857600, 0, 0, "NVME MODEL"),
+            # 120 GiB — проходит порог рекомендуемого набора (104 GB).
+            ("sda", 251658240, 0, 0, "SATA SSD MODEL"),
+            ("nvme0n1", 536870912, 0, 0, "NVME MODEL"),
+            # 8 GiB — меньше порога: только ручная установка.
             ("sdb", 16777216, 1, 0, "SATA HDD MODEL"),
             ("sdc", 4194304, 0, 1, "USB STICK"),
             ("loop0", 1024, 0, 0, "LOOP"),
         ]
         ui = run_case("default", disks, auto_answer, [b"\r", b"\r", b"\r"],
-                      expect_out_sub='disk-list = ["sda"]')
+                      expect_out_sub='disk-list = ["sda"]', expect_small=False)
         assert "SATA SSD MODEL" in ui and "USB STICK" not in ui
         assert "LOOP" not in ui and "Уважаемый пользователь" in ui
         run_case("nvme", disks, auto_answer, [b"\x1b[B", b"\r", b"\r", b"\r"],
-                 expect_out_sub='disk-list = ["nvme0n1"]')
+                 expect_out_sub='disk-list = ["nvme0n1"]', expect_small=False)
         run_case("single", [disks[0]], auto_answer, [b"\r", b"\r"],
-                 expect_out_sub='disk-list = ["sda"]')
+                 expect_out_sub='disk-list = ["sda"]', expect_small=False)
         explicit = (
             '[disk-setup]\nfilesystem = "ext4"\ndisk-list = ["sdb"]\n'
         )
         run_case("explicit", disks, explicit, [b"\r", b"\r"],
-                 expect_out_sub='disk-list = ["sdb"]')
+                 expect_out_sub='disk-list = ["sdb"]', expect_small=True)
+        run_case("smallauto", [disks[2]], auto_answer, [b"\r", b"\r"],
+                 expect_out_sub='disk-list = ["sdb"]', expect_small=True)
         run_case("nodhcp", disks, auto_answer, [b"\r"],
                  ipv4="", blocked=True)
         run_case("nodisk", [], auto_answer, [b"\r"], expect_rc=1)

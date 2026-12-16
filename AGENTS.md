@@ -96,12 +96,23 @@ Community Helper Scripts, рекомендованный пресет, пров�
   пересборки ISO — `devlab/build-dist.sh` → `dist/` → GitHub; смена
   источника — правка `build.toml` + пересборка ISO. В dist движок должен быть уже с
   подставленным `@KUMA_MONITORS_JS@` (это делает `devlab/wizard_dist.py`).
-- **Экран выбора диска в ISO**: `devlab/build-iso.sh` кладёт `devlab/firstboot/disk-picker.sh`
-  как `/selfhost-disk-picker.sh` и патчит `/init` в `/boot/initrd.img` (`devlab/patch-initrd.py`)
-  — обёртка вместо `proxmox-fetch-answer.real` показывает предупреждение/выбор диска на tty1
-  и ждёт Enter на «Продолжить» (без таймаута), затем подставляет `disk-list = ["<диск>"]`.
-  При смене версии PVE ISO проверить anchor в `/init` (сборка упадёт, если не найден).
-  Автотест обёртки — `python3 devlab/disk-picker-test.py`.
+- **Экран выбора диска в ISO**: `devlab/build-iso.sh` кладёт отрендеренный
+  `devlab/firstboot/disk-picker.sh` (с подставленным `@RECOMMENDED_DISK_GB@` из
+  `devlab/wizard_dist.py`) как `/selfhost-disk-picker.sh` и патчит `/init` в
+  `/boot/initrd.img` (`devlab/patch-initrd.py`) — обёртка вместо `proxmox-fetch-answer.real`
+  показывает предупреждение/выбор диска на tty1, ждёт Enter на «Продолжить» (без таймаута),
+  затем подставляет `disk-list = ["<диск>"]`. Если выбранный диск меньше порога
+  рекомендуемого набора (сумма `resources.disk_gb` фирменного пресета + 32 GB запаса PVE,
+  сейчас 104 GB), показывается красное предупреждение «Важно! выбранный диск менее размера
+  достаточного для рекомендуемого набора! Будет доступна только ручная установка выбранных
+  приложений». При смене версии PVE ISO проверить anchor в `/init` (сборка упадёт, если
+  не найден). Автотест обёртки — `python3 devlab/disk-picker-test.py`.
+- **Гейт малого диска в TUI**: если системный диск меньше того же порога, автозапуск
+  фирменного пресета не взводится, пункт 1 помечается `[недоступно: мал диск]`, экран
+  явно пишет «Автоустановка набора недоступна из-за размера диска… Установите приложения
+  вручную в пункте 2»; ручной выбор в пункте 2 остаётся доступен. Порог считается в
+  `recommended_disk_required_gb` (`wizard-tui.py`, `AUTO_DISK_RESERVE_GB = 32`) и
+  `wizard_dist.recommended_disk_required_gb`; тест — `python3 devlab/disk-limit-test.py`.
 
 ## Порядок работы
 

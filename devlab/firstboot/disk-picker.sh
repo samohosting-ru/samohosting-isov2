@@ -18,6 +18,13 @@ set -u
 REAL="${SELFHOST_FETCH_ANSWER_REAL:-/usr/bin/proxmox-fetch-answer.real}"
 SYS_BLOCK="${SELFHOST_SYS_BLOCK:-/sys/block}"
 TTY_DEV="${SELFHOST_PICKER_TTY:-/dev/tty1}"
+# Минимальный размер системного диска для рекомендуемого набора: сумма
+# resources.disk_gb его приложений + запас под PVE (root/swap/метаданные LVM).
+# Значение подставляется при сборке ISO (devlab/wizard_dist.py); 104 — fallback.
+RECOMMENDED_DISK_GB="${SELFHOST_RECOMMENDED_DISK_GB:-@RECOMMENDED_DISK_GB@}"
+case "$RECOMMENDED_DISK_GB" in
+  ''|*[!0-9]*) RECOMMENDED_DISK_GB=104;;
+esac
 [ -w "$TTY_DEV" ] || TTY_DEV=/dev/console
 
 # Служебные вызовы (vlan-id и т.п.) пропускаем без интерфейса.
@@ -63,11 +70,12 @@ if [ "$AUTO" = "0" ]; then
   fi
 fi
 
-disk_meta() { # имя → DISK_HUMAN, DISK_KIND, DISK_MODEL
+disk_meta() { # имя → DISK_HUMAN, DISK_KIND, DISK_MODEL, DISK_GB
   local name="$1" dir="$SYS_BLOCK/$1" size model rot rem real
   DISK_HUMAN="?"
   DISK_KIND="диск"
   DISK_MODEL="неизвестно"
+  DISK_GB=0
   [ -d "$dir" ] || return 0
   rem="$(cat "$dir/removable" 2>/dev/null || echo 0)"
   [ "$rem" = "1" ] && return 0
@@ -86,6 +94,7 @@ disk_meta() { # имя → DISK_HUMAN, DISK_KIND, DISK_MODEL
   done
   [ -n "$model" ] || model="диск"
   DISK_MODEL="$model"
+  DISK_GB="$(awk -v s="$size" 'BEGIN { printf "%d", s * 512 / 1073741824 }')"
   DISK_HUMAN="$(awk -v s="$size" 'BEGIN {
     b = s * 512;
     if (b >= 1099511627776) printf "%.1f TB", b / 1099511627776;
@@ -106,6 +115,7 @@ NAMES=()
 HUMANS=()
 KINDS=()
 MODELS=()
+SIZES_GB=()
 
 if [ "$AUTO" = "1" ]; then
   SORTED=()
@@ -123,7 +133,7 @@ if [ "$AUTO" = "1" ]; then
       vd*|xvd*) cls=3;;
       *) cls=4;;
     esac
-    SORTED+=("$(printf '%s\t%s\t%s\t%s\t%s' "$cls" "$name" "$DISK_HUMAN" "$DISK_KIND" "$DISK_MODEL")")
+    SORTED+=("$(printf '%s\t%s\t%s\t%s\t%s\t%s' "$cls" "$name" "$DISK_HUMAN" "$DISK_KIND" "$DISK_MODEL" "$DISK_GB")")
   done
   if [ "${#SORTED[@]}" -gt 0 ]; then
     # Без process substitution: в минимальном окружении установщика
@@ -132,12 +142,13 @@ if [ "$AUTO" = "1" ]; then
     SORT_TMP="$(mktemp /tmp/selfhost-disks-sorted.XXXXXX)" || exit 1
     printf '%s\n' "${SORTED[@]}" >"$LIST_TMP"
     sort -t$'\t' -k1,1n -k2,2 "$LIST_TMP" >"$SORT_TMP"
-    while IFS=$'\t' read -r _cls name hsize kind model; do
+    while IFS=$'\t' read -r _cls name hsize kind model gb; do
       [ -n "$name" ] || continue
       NAMES+=("$name")
       HUMANS+=("$hsize")
       KINDS+=("$kind")
       MODELS+=("$model")
+      SIZES_GB+=("${gb:-0}")
     done <"$SORT_TMP"
     rm -f "$LIST_TMP" "$SORT_TMP"
     LIST_TMP=""
@@ -149,6 +160,7 @@ else
   HUMANS+=("$DISK_HUMAN")
   KINDS+=("$DISK_KIND")
   MODELS+=("$DISK_MODEL")
+  SIZES_GB+=("$DISK_GB")
 fi
 
 setup_tty() {
@@ -234,8 +246,15 @@ draw() {
     printf 'Proxmox Samohosting Edition v2:\n'
     printf '  - полностью в автоматическом режиме;\n'
     printf '  - \033[1;33mВАЖНО!\033[0m будет полностью стерт диск:\n'
-    printf '    /dev/%s (%s, %s, %s)\n\n' \
+    printf '    /dev/%s (%s, %s, %s)\n' \
       "$selname" "${HUMANS[$SEL]}" "${KINDS[$SEL]}" "${MODELS[$SEL]}"
+    if [ "${SIZES_GB[$SEL]:-0}" -lt "$RECOMMENDED_DISK_GB" ]; then
+      printf '\n\033[1;31mВажно! выбранный диск менее размера достаточного для\n'
+      printf 'рекомендуемого набора (%s GB из %s GB)! Будет доступна только\n' \
+        "${SIZES_GB[$SEL]:-0}" "$RECOMMENDED_DISK_GB"
+      printf 'ручная установка выбранных приложений.\033[0m\n'
+    fi
+    printf '\n'
     if [ "${#NAMES[@]}" -gt 1 ]; then
       printf 'Выберите диск для установки (стрелки вверх/вниз):\n'
       for ((i = 0; i < ${#NAMES[@]}; i++)); do
