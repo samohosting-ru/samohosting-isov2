@@ -6,6 +6,7 @@ import json
 import math
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -27,7 +28,12 @@ DEFAULT_PRESETS_URL = os.environ.get(
 )
 CATALOG_PATH = os.environ.get("SELFHOST_CATALOG", "/var/lib/samohosting_installer/catalog.json")
 STATE_FILE = os.environ.get("SELFHOST_STATE_FILE", "/run/selfhost-tui.state")
-INSTALL_STATE_FILE = "/var/lib/samohosting_installer/install-state.json"
+INSTALL_STATE_FILE = os.environ.get(
+    "SELFHOST_INSTALL_STATE_FILE",
+    "/var/lib/samohosting_installer/install-state.json",
+)
+LOG_DIR = os.environ.get("SELFHOST_LOG_DIR",
+                         "/var/lib/samohosting_installer/logs")
 INSTALL_SCRIPT = "/opt/samohosting_installer/install.py"
 ENGINE_URL_FILE = "/etc/samohosting_installer/engine.url"
 UPDATE_LOG = "/var/log/samohosting_installer-update.log"
@@ -494,13 +500,20 @@ def init_colors():
             # Жёлтый #FFFF00 (bright yellow) для шапки и выделения, белый (15),
             # серый #797272 (8), зелёный (10) для сети, красный (9) для ошибок.
             yellow, white, gray, green, red = 11, 15, 8, 10, 9
+            # В linux-16color яркий фон (11) кодируется как SGR 43;5 (bg 3 +
+            # blink). На VGA blink не сбрасывается перед следующими строками,
+            # и фон по умолчанию превращается в «яркий чёрный» (серый #797272),
+            # заливая текст. На Linux-консоли берём обычный цвет 3 (палитра 3
+            # выставлена в #FFFF00 в run-wizard.sh); в xterm — яркий 11.
+            selected_bg = 3 if os.environ.get("TERM", "").startswith("linux") else yellow
         else:
             yellow, white, gray = curses.COLOR_YELLOW, curses.COLOR_WHITE, curses.COLOR_WHITE
             green, red = curses.COLOR_GREEN, curses.COLOR_RED
+            selected_bg = curses.COLOR_YELLOW
         curses.init_pair(1, yellow, bg)
         curses.init_pair(2, white, bg)
         curses.init_pair(3, gray, bg)
-        curses.init_pair(4, curses.COLOR_BLACK, yellow)
+        curses.init_pair(4, curses.COLOR_BLACK, selected_bg)
         curses.init_pair(5, green, bg)
         curses.init_pair(6, red, bg)
         # Оранжевый на VGA недостижим: ближайший — обычный жёлтый (brown, 3).
@@ -804,7 +817,13 @@ def draw(scr, sel, msg, ip, state, failed, checked, facts, countdown=None, catal
         (catalog_text, None if catalog_ok else "fail"),
         (f"   |   {stamp}   R - повторить", None),
     ], w)
-    if fit:
+    checking = state is None and not checked
+    if checking:
+        check_msg = "  Идёт проверка сети и каталога приложений…"
+        check_x = max(2, (w - len(check_msg)) // 2)
+        if 0 <= h - 8 < h:
+            scr.addnstr(h - 8, check_x, check_msg, w - check_x - 1, a_accent())
+    if fit and not checking:
         draw_fit(scr, h - 8, fit, w)
     line(h - 3, f"  Хост {ip}   |   Прокси: "
                 f"{redact_proxy(PROXY) or 'нет'} (P)", a_gray())
@@ -875,6 +894,105 @@ def proxy_dialog(scr):
     finally:
         scr.timeout(300)
         curses.curs_set(0)
+
+
+ANSI_LOG_RE = re.compile(
+    r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Za-z]")
+SPINNER_PREFIX_RE = re.compile(
+    r"^[\s\u2800-\u28ff\u2714\u2716\u2705\u274c\u23f3\u231b\ufe0f•·]+")
+
+
+def install_entries(preset, state):
+    entries = list((state or {}).get("apps") or [])
+    if entries:
+        return entries
+    return [{"id": app, "status": "queued", "message": ""}
+            for app in (preset.get("apps") or [])]
+
+
+def tail_log_lines(app_id: str, max_lines: int = 12) -> list[str]:
+    """Чистит ANSI/спиннеры и возвращает последние осмысленные строки лога."""
+    path = os.path.join(LOG_DIR, f"{app_id}.log")
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - 65536))
+            text = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return []
+    text = ANSI_LOG_RE.sub("", text)
+    lines = []
+    for raw in re.split(r"[\r\n]+", text):
+        line = raw.translate(str.maketrans("", "", "\x00-\x08\x0b\x0c\x0e-\x1f"))
+        line = SPINNER_PREFIX_RE.sub("", line).strip()
+        if not line:
+            continue
+        if lines and lines[-1] == line:
+            continue
+        lines.append(line)
+    return lines[-max_lines:]
+
+
+def draw_install_debug(scr, preset, catalog, state, idx):
+    scr.erase()
+    h, w = scr.getmaxyx()
+
+    def line(y, text, attr=0):
+        if 0 <= y < h:
+            scr.addnstr(y, 0, text[: w - 1], w - 1, attr)
+
+    line(0, "=" * w, a_accent())
+    line(1, BRAND, a_accent())
+    line(2, "=" * w, a_accent())
+    line(4, "  DEBUG: подробный лог установки", a_accent())
+
+    entries = install_entries(preset, state)
+    if not entries:
+        line(5, "  Нет приложений для просмотра", a_gray())
+        line(h - 1, "  D - обычный экран   Enter/Esc - в меню", a_gray())
+        scr.refresh()
+        return
+    idx = max(0, min(idx, len(entries) - 1))
+    entry = entries[idx]
+    app_id = entry.get("id") or "?"
+    app = app_by_id(catalog).get(app_id) or {}
+    status = entry.get("status", "queued")
+    labels = {"ok": "OK", "failed": "ОШИБКА", "running": "идёт",
+              "skipped": "уже был", "queued": "ожидает",
+              "unsupported": "пропущено"}
+    label = labels.get(status, status)
+    if status == "running" and entry.get("progress"):
+        label += f" {entry['progress']}%"
+    attr = {"ok": a_online(), "failed": a_error(), "running": a_warn(),
+            "unsupported": a_warn()}.get(status, a_white())
+    name = app.get("name", app_id)
+    line(5, f"  [{idx + 1}/{len(entries)}] {name} ({app_id}) — {label}", attr)
+    if entry.get("message"):
+        line(6, "  " + str(entry["message"])[: w - 4],
+             a_error() if status == "failed" else a_gray())
+    line(7, f"  Лог: {LOG_DIR}/{app_id}.log", a_gray())
+    line(8, "-" * w, a_gray())
+
+    max_log_lines = max(3, h - 12)
+    logs = tail_log_lines(app_id, max_log_lines)
+    y = 9
+    if not logs:
+        line(y, "  (лог пуст — вывод появится в процессе установки)", a_gray())
+    else:
+        for log_line in logs:
+            if y >= h - 2:
+                break
+            low = log_line.lower()
+            leak_attr = a_error() if any(
+                marker in low for marker in ("error", "failed", "exit code",
+                                             "ошибка", "not found", "denied")) \
+                else a_white()
+            line(y, "  " + log_line, leak_attr)
+            y += 1
+    line(h - 2, "  Вверх/Вниз - приложение   D - обычный экран", a_gray())
+    line(h - 1, "  Enter/Esc - в меню", a_gray())
+    scr.refresh()
 
 
 def draw_install(scr, preset, catalog, facts, state):
@@ -964,7 +1082,7 @@ def draw_install(scr, preset, catalog, facts, state):
             line(h - 2, "  Обсудить ошибки: https://forum.samohosting.ru", a_warn())
     else:
         line(h - 4, "  Установка идёт…", a_warn())
-    line(h - 1, "  Esc - вернуться в меню", a_gray())
+    line(h - 1, "  Esc - вернуться в меню   D - подробный лог", a_gray())
     scr.refresh()
 
 
@@ -1004,6 +1122,8 @@ def main():
     current_preset = None
     current_group = None
     install_preset = None
+    install_debug = False
+    install_debug_idx = 0
     initial = load_install_state()
     if initial and initial.get("running") and engine_alive(initial):
         # При повторном/ручном запуске TUI показываем прогресс идущей установки.
@@ -1065,6 +1185,7 @@ def main():
             "countdown": countdown if screen == "main" else None,
             "presets_status": PRESETS_STATUS,
             "presets_count": len(PRESETS),
+            "debug_view": bool(screen == "install" and install_debug),
         }
         try:
             tmp = STATE_FILE + ".tmp"
@@ -1176,8 +1297,19 @@ def main():
                         and not engine_alive(install_state)):
                     install_state = dict(install_state)
                     install_state["running"] = False
-                draw_install(scr, install_preset or featured_preset(), catalog, facts,
-                             install_state)
+                current_install_preset = install_preset or featured_preset()
+                if (install_state and install_state.get("name")
+                        and install_state.get("name") != current_install_preset.get("name")):
+                    # Старый state от другого запуска не показываем и в debug.
+                    debug_state = None
+                else:
+                    debug_state = install_state
+                if install_debug:
+                    draw_install_debug(scr, current_install_preset, catalog,
+                                       debug_state, install_debug_idx)
+                else:
+                    draw_install(scr, current_install_preset, catalog, facts,
+                                 install_state)
 
             ch = scr.getch()
 
@@ -1416,7 +1548,35 @@ def main():
                     screen = selection_back
 
             elif screen == "install":
-                if ch in (10, 13, curses.KEY_ENTER, ord("q"), 27):
+                if ch in (ord("d"), ord("D")):
+                    install_debug = not install_debug
+                    if install_debug:
+                        st = load_install_state() or {}
+                        preset = install_preset or featured_preset()
+                        if st.get("name") and st.get("name") != preset.get("name"):
+                            st = {}
+                        entries = install_entries(preset, st)
+                        target = st.get("current") or next(
+                            (e.get("id") for e in entries
+                             if e.get("status") in ("running", "failed")), None)
+                        ids = [e.get("id") for e in entries]
+                        install_debug_idx = ids.index(target) if target in ids else 0
+                elif install_debug and ch in (curses.KEY_UP, ord("k")):
+                    st = load_install_state() or {}
+                    preset = install_preset or featured_preset()
+                    if st.get("name") and st.get("name") != preset.get("name"):
+                        st = {}
+                    entries = install_entries(preset, st)
+                    install_debug_idx = move(install_debug_idx, -1, len(entries))
+                elif install_debug and ch in (curses.KEY_DOWN, ord("j")):
+                    st = load_install_state() or {}
+                    preset = install_preset or featured_preset()
+                    if st.get("name") and st.get("name") != preset.get("name"):
+                        st = {}
+                    entries = install_entries(preset, st)
+                    install_debug_idx = move(install_debug_idx, 1, len(entries))
+                elif ch in (10, 13, curses.KEY_ENTER, ord("q"), 27):
+                    install_debug = False
                     screen = "main"
     finally:
         curses.endwin()

@@ -2122,6 +2122,13 @@ def provision_credentials(containers: dict, catalog: dict | None = None) -> list
     qBittorrent (/root/qbittorrent.creds), Samba и Uptime Kuma.
     """
     creds = read_credentials()
+    # Если контейнер приложения удалён, его строка в файле доступов устарела.
+    for app, info in (("qbittorrent", containers.get("qbittorrent")),
+                      ("uptimekuma", containers.get("uptimekuma")),
+                      ("samba", containers.get("samba"))):
+        ctid = (info or {}).get("ctid")
+        if not (ctid and pct_status(int(ctid)) is not None):
+            creds.pop(app, None)
     info = containers.get("qbittorrent") or {}
     ctid = info.get("ctid")
     if ctid and pct_status(int(ctid)) is not None:
