@@ -1091,10 +1091,13 @@ def run_base_container(app: str, ctid: int, res: dict, ref: str,
             log.write(f"# {now()} {app} базовый LXC ctid={ctid}\n# {script}\n")
             log.flush()
             try:
+                # input= обязателен: helper не должен читать stdin с /dev/tty1
+                # TUI (иначе upstream stty sane сбрасывает cbreak curses).
                 result = subprocess.run(
                     ["bash", "-c",
                      f'curl -fsSL {script} -o /tmp/selfhost-base-{app}.sh && '
                      f'bash /tmp/selfhost-base-{app}.sh default'],
+                    input="y\ny\ny\n", text=True,
                     env=env, stdout=log, stderr=subprocess.STDOUT,
                     timeout=INSTALL_TIMEOUT,
                 )

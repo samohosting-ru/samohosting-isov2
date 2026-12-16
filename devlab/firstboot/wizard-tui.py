@@ -315,11 +315,14 @@ def launch_install(preset):
     # делаем его в отдельном процессе: TUI сразу переключает экран на прогресс,
     # не блокируется и не копит нажатия клавиш. После обновления helper делает
     # os.execv и становится самим install.py (тот же PID).
+    # stdin=DEVNULL обязателен: движок и helper-скрипты не должны наследовать
+    # /dev/tty1 от TUI (upstream stop_spinner делает `stty sane` и ломает cbreak).
     try:
         proc = subprocess.Popen(
             ["/usr/bin/python3", os.path.abspath(__file__),
              "--refresh-and-launch", "--apps", ",".join(apps),
              "--name", preset.get("name", "набор")],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
