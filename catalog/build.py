@@ -68,6 +68,9 @@ SLUG_GROUPS = {
 APP_RE = re.compile(r'^APP="([^"]+)"', re.M)
 TAGS_RE = re.compile(r'var_tags="\$\{var_tags:-([^}"]*)\}"')
 RES_RE = re.compile(r'var_(cpu|ram|disk)="\$\{var_(?:cpu|ram|disk):-([^}"]+)\}"')
+# VM-скрипты upstream задают ресурсы в default_settings как CORE_COUNT/RAM_SIZE/DISK_SIZE.
+VM_RES_RE = re.compile(
+    r'^\s*(CORE_COUNT|RAM_SIZE|DISK_SIZE)="?([0-9]+)G?"?', re.M)
 UNPRIV_RE = re.compile(r'var_unprivileged="\$\{var_unprivileged:-([^}"]*)\}"')
 
 
@@ -94,17 +97,26 @@ def parse_tags(text: str) -> list[str]:
     return sorted({item.strip().lower() for item in raw if item.strip()})
 
 
-def parse_resources(text: str) -> dict:
+def parse_resources(text: str, kind: str = "ct") -> dict:
     """Берём максимальные значения: при ветках Debian/Alpine это консервативно."""
     found: dict[str, set[int]] = {}
-    for match in RES_RE.finditer(text):
-        key, raw = match.group(1), match.group(2).strip()
-        if raw.isdigit():
-            found.setdefault(key, set()).add(int(raw))
+    if kind == "vm":
+        vm_fields = {
+            "CORE_COUNT": "cores", "RAM_SIZE": "ram_mb", "DISK_SIZE": "disk_gb",
+        }
+        for name, value in VM_RES_RE.findall(text):
+            found.setdefault(vm_fields[name], set()).add(int(value))
+    else:
+        for key, raw in RES_RE.findall(text):
+            raw = raw.strip()
+            if raw.isdigit():
+                found.setdefault(key, set()).add(int(raw))
 
     resources: dict[str, int | bool] = {}
     estimated = False
-    for key, field in (("cpu", "cores"), ("ram", "ram_mb"), ("disk", "disk_gb")):
+    fields = (("cores", "cores"), ("ram_mb", "ram_mb"), ("disk_gb", "disk_gb")) \
+        if kind == "vm" else (("cpu", "cores"), ("ram", "ram_mb"), ("disk", "disk_gb"))
+    for key, field in fields:
         values = found.get(key)
         if values:
             resources[field] = max(values)
@@ -168,7 +180,7 @@ def discover(upstream: Path, groups: list[dict]) -> tuple[list[dict], list[str]]
                 "tags": tags,
                 "group": SLUG_GROUPS.get(slug) or group_for(tags, groups),
                 "privileged": parse_privileged(text),
-                "resources": parse_resources(text),
+                "resources": parse_resources(text, kind),
             })
 
     return apps, skipped

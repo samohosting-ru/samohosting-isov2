@@ -7,6 +7,7 @@
 ```
 /mnt/smb_share          (host, 0777)
 ├── qBittorrent  → /mnt/smb_share            (путь загрузок)
+├── Jellyfin     → /mnt/smb_share            (медиатека)
 ├── Dockge       → /mnt/smb_share
 ├── Samba (CT)   → /mnt/smb_share            (Docker + Dockge + стек samba)
 ├── Runtipi      → /mnt/smb_share
@@ -36,13 +37,15 @@ services:
     image: dockerhub.timeweb.cloud/dperson/samba
     command: -g "force user = root" \
              -u "samohosting;<пароль>" \
-             -s "smb_share;/share;yes;no;yes"
+             -s "smb_share;/share;yes;no;no"
 ```
 
 - `force user = root` — файлы по SMB создаются от того же uid, что у
   qBittorrent внутри LXC, поэтому торрент-клиент может их менять/удалять.
-- Гость (`guest=yes`) пишет без пароля — домашняя сеть. Для устройств,
-  которым нужен логин, есть пользователь `samohosting`.
+- Гостевой доступ **отключён** (`guest=no` в `-s`): подключаться нужно
+  пользователем `samohosting` с паролем. В начале `compose.yaml` оставлен
+  комментарий, как включить гостя: добавить `-g "map to guest = Bad User"` и
+  заменить `smb_share;/share;yes;no;no` на `smb_share;/share;yes;no;yes`.
 - Пароль генерируется при установке и лежит в единственном файле доступов:
   `/mnt/credentials/credentials.txt` (строка SMB Share).
 
@@ -65,7 +68,7 @@ services:
      `http://<samba-ip>:5001/compose/samba`;
    - `smb` — `smb://<samba-ip>/smb_share`.
 
-Для `runtipi`, `dockge`, `samba`, `qbittorrent`, `nextexplorer` движок монтирует
+Для `runtipi`, `dockge`, `jellyfin`, `samba`, `qbittorrent`, `nextexplorer` движок монтирует
 `/mnt/smb_share` после установки (и при повторном прогоне, если запись уже
 есть). qBittorrent дополнительно получает `save_path=/mnt/smb_share` правкой
 `qBittorrent.conf` при остановленной службе (WebUI-пароль helper-скрипта
@@ -91,8 +94,9 @@ ls -ld /mnt/smb_share                      # 0777
 pct config <CT samba> | grep mp            # mp0: /mnt/smb_share,mp=/mnt/smb_share
 pct exec <CT samba> -- docker ps | grep samba   # healthy, 445/tcp
 pct exec <CT samba> -- docker ps | grep dockge  # Dockge этого CT
-smbclient -L <ip samba> -N                 # видит smb_share
-smbclient //<ip samba>/smb_share -N -c 'put /etc/hostname test.txt'
+smbclient -L <ip samba> -N                 # анонимно список шар не отдаётся
+smbclient //<ip samba>/smb_share -N        # ожидается NT_STATUS_ACCESS_DENIED
+smbclient //<ip samba>/smb_share -U 'samohosting%<пароль>' -c 'put /etc/hostname test.txt'
 ls -l /mnt/smb_share/test.txt
 ```
 

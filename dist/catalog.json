@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-14T19:03:13+00:00",
+  "generated_at": "2026-12-16T06:44:32+00:00",
   "upstream": {
     "repo": "community-scripts/ProxmoxVE",
     "commit": "bbbcf06",
@@ -420,9 +420,9 @@
       "privileged": false,
       "resources": {
         "cores": 2,
-        "ram_mb": 1024,
+        "ram_mb": 2048,
         "disk_gb": 8,
-        "estimated": true
+        "estimated": false
       }
     },
     {
@@ -2673,9 +2673,9 @@
       "privileged": false,
       "resources": {
         "cores": 2,
-        "ram_mb": 1024,
-        "disk_gb": 8,
-        "estimated": true
+        "ram_mb": 4096,
+        "disk_gb": 10,
+        "estimated": false
       }
     },
     {
@@ -4629,9 +4629,9 @@
       "privileged": false,
       "resources": {
         "cores": 2,
-        "ram_mb": 1024,
-        "disk_gb": 8,
-        "estimated": true
+        "ram_mb": 4096,
+        "disk_gb": 32,
+        "estimated": false
       }
     },
     {
@@ -4644,9 +4644,9 @@
       "privileged": false,
       "resources": {
         "cores": 2,
-        "ram_mb": 1024,
-        "disk_gb": 8,
-        "estimated": true
+        "ram_mb": 4096,
+        "disk_gb": 32,
+        "estimated": false
       }
     },
     {
@@ -6855,7 +6855,7 @@
       "privileged": false,
       "resources": {
         "cores": 2,
-        "ram_mb": 1024,
+        "ram_mb": 512,
         "disk_gb": 8,
         "estimated": true
       }
@@ -7287,9 +7287,9 @@
       "privileged": false,
       "resources": {
         "cores": 2,
-        "ram_mb": 1024,
-        "disk_gb": 8,
-        "estimated": true
+        "ram_mb": 2048,
+        "disk_gb": 10,
+        "estimated": false
       }
     },
     {
@@ -7413,9 +7413,9 @@
       "privileged": false,
       "resources": {
         "cores": 2,
-        "ram_mb": 1024,
-        "disk_gb": 8,
-        "estimated": true
+        "ram_mb": 2048,
+        "disk_gb": 10,
+        "estimated": false
       }
     },
     {
@@ -8356,10 +8356,10 @@
       "group": "network",
       "privileged": false,
       "resources": {
-        "cores": 2,
-        "ram_mb": 1024,
-        "disk_gb": 8,
-        "estimated": true
+        "cores": 1,
+        "ram_mb": 256,
+        "disk_gb": 1,
+        "estimated": false
       }
     },
     {
@@ -8407,10 +8407,10 @@
       "group": "network",
       "privileged": false,
       "resources": {
-        "cores": 2,
-        "ram_mb": 1024,
-        "disk_gb": 8,
-        "estimated": true
+        "cores": 4,
+        "ram_mb": 8192,
+        "disk_gb": 20,
+        "estimated": false
       }
     },
     {
@@ -11883,9 +11883,9 @@
       "privileged": false,
       "resources": {
         "cores": 2,
-        "ram_mb": 1024,
-        "disk_gb": 8,
-        "estimated": true
+        "ram_mb": 8192,
+        "disk_gb": 16,
+        "estimated": false
       }
     },
     {
@@ -11951,9 +11951,9 @@
       "privileged": false,
       "resources": {
         "cores": 2,
-        "ram_mb": 1024,
-        "disk_gb": 8,
-        "estimated": true
+        "ram_mb": 2048,
+        "disk_gb": 10,
+        "estimated": false
       }
     },
     {
@@ -12093,9 +12093,9 @@
       "privileged": false,
       "resources": {
         "cores": 2,
-        "ram_mb": 1024,
-        "disk_gb": 8,
-        "estimated": true
+        "ram_mb": 4096,
+        "disk_gb": 32,
+        "estimated": false
       }
     },
     {
@@ -12142,9 +12142,9 @@
       "privileged": false,
       "resources": {
         "cores": 2,
-        "ram_mb": 1024,
-        "disk_gb": 8,
-        "estimated": true
+        "ram_mb": 6144,
+        "disk_gb": 32,
+        "estimated": false
       }
     },
     {
@@ -12674,10 +12674,10 @@
       "group": "media",
       "privileged": false,
       "resources": {
-        "cores": 2,
-        "ram_mb": 1024,
-        "disk_gb": 8,
-        "estimated": true
+        "cores": 4,
+        "ram_mb": 4096,
+        "disk_gb": 20,
+        "estimated": false
       }
     },
     {
@@ -13304,10 +13304,10 @@
       "group": "files",
       "privileged": false,
       "resources": {
-        "cores": 2,
-        "ram_mb": 1024,
-        "disk_gb": 8,
-        "estimated": true
+        "cores": 4,
+        "ram_mb": 4096,
+        "disk_gb": 64,
+        "estimated": false
       }
     },
     {
@@ -13402,6 +13402,6 @@
   "stats": {
     "apps": 746,
     "skipped": 21,
-    "estimated": 53
+    "estimated": 39
   }
 }

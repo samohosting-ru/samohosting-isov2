@@ -64,6 +64,10 @@ Dashy (сейчас `path: /conf2.yml` — «#2 Уровень. Docker и Helper
 7. Приложения, которых нет в шаблоне (Uptime Kuma, сам Dashy), добавляются в секцию
    **«Установленные приложения»**. Туда же добавляется пункт **SMB Share (сеть)**
    с адресом `smb://<ip>/smb_share`, если установлен SMB Share.
+8. Для VM-приложений из каталога ссылка добавляется, если известен порт
+   (`APP_PORTS`): Home Assistant OS `:8123`, OpenWrt/TrueNAS/Umbrel/ZimaOS `:80`,
+   UniFi OS Server `https://…:11443`, Nextcloud/ownCloud VM `https://…:443`;
+   IP берётся из qemu-guest-agent, иначе по MAC из `ip neigh`.
 
 Ничего не удаляется: приложение, которое не установлено, ведёт в магазин Runtipi.
 
@@ -152,7 +156,49 @@ SMB Share — отдельный CT (Docker + Dockge + стек samba, см. `do
 В дашборде у него две ссылки: страница стека в Dockge этого CT и
 `smb://<ip>/smb_share`.
 
-VM-приложения (`qm`) по-прежнему не поддержаны.
+### 6.1. Готовые compose-шаблоны Dockge для conf2
+
+Старый `start-samohosting` (install.samohosting.ru) клал в Dockge набор готовых
+compose-файлов; теперь их создаёт движок в CT приложения `dockge`
+(`DOCKGE_STACKS_DIR=/opt/stacks`, роль — `/opt/stacks/<name>/compose.yaml`):
+
+| Стек | Ссылка в conf2 | Назначение |
+|---|---|---|
+| `dockur-windows` | `/compose/dockur-windows` | Windows в Docker (Dockur) |
+| `webtop` | `/compose/webtop` | Linux-рабочий стол в браузере |
+| `dockur-macos` | `/compose/dockur-macos` | macOS в Docker (Dockur) |
+| `openproject` | `/compose/openproject` | OpenProject (kanban/gantt) |
+| `emulatorjs` | `/compose/emulatorjs` | Эмулятор ретро-игр |
+| `libreoffice` | `/compose/libreoffice` | LibreOffice в браузере |
+
+Шаблоны перенесены из старого репозитория, в комментариях подставлен реальный IP
+хоста (в `openproject` — `OPENPROJECT_HOST__NAME`). `ensure_dockge_stacks()`
+создаёт/обновляет файлы при установке и повторном запуске, но **не запускает**
+стеки: пользователь запускает нужный из Dockge. Ссылки `/compose/<stack>` в
+`conf2.yml` переписываются на Dockge-CT.
+
+## 6.2. VM-приложения (`qm`)
+
+Каталог содержит 15 VM-приложений (`type: vm`). Движок запускает
+`vm/<app>.sh` из Community Scripts в unattended-режиме (`VM_UNATTENDED=1`) и
+передаёт `VM_VMID`, `VM_HOSTNAME`, `VM_CORES`, `VM_RAM`, `VM_DISK_SIZE`,
+`VM_STORAGE`, `VM_ISO_STORAGE`, `VM_BRIDGE`, `VM_START=yes`; ресурсы берутся из
+каталога (`catalog/build.py` парсит `CORE_COUNT`/`RAM_SIZE`/`DISK_SIZE`).
+Особенности:
+
+- VMID выдаётся из общего пула `.200–.250` с проверкой и `pct list`, и `qm list`;
+- при выборе VM движок ставит приложения последовательно (VM-скрипты ставят
+  пакеты на хост);
+- `pimox-haos-vm` только для ARM64 — на amd64 помечается `unsupported`;
+- `netbird-server` требует публичный домен `VM_NETBIRD_DOMAIN` (без него —
+  понятная ошибка);
+- для ISO-установщиков (`nextcloud-vm`, `owncloud-vm`, `truenas-vm`,
+  `umbrel-os-vm`, `zimaos-vm`) создаётся и стартует VM, а в сообщении остаётся
+  подсказка завершить установку в консоли Proxmox;
+- IP гостя определяется через qemu-guest-agent, иначе по MAC из `ip neigh`.
+
+Проверено на VM 900: `mikrotik-routeros` создал VM 208 (2 CPU / 512 MB / 8 GB,
+`running`), повторный запуск вернул `skipped` без дубля.
 
 ## 7. Экран завершения
 

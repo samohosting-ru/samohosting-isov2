@@ -64,6 +64,25 @@ APP_PORTS = {
     "homepage": 3000,
     "homarr": 7575,
     "nextexplorer": 3000,
+    # VM-приложения: веб-интерфейс после установки (если известен).
+    "haos-vm": 8123,
+    "pimox-haos-vm": 8123,
+    "openwrt-vm": 80,
+    "truenas-vm": 80,
+    "umbrel-os-vm": 80,
+    "zimaos-vm": 80,
+    "unifi-os-server-vm": 11443,
+    "nextcloud-vm": 443,
+    "owncloud-vm": 443,
+}
+APP_SCHEMES = {
+    "unifi-os-server-vm": "https",
+    "nextcloud-vm": "https",
+    "owncloud-vm": "https",
+}
+VM_REQUIRED_ARCH = {"pimox-haos-vm": "arm64"}
+VM_MANUAL_APPS = {
+    "nextcloud-vm", "owncloud-vm", "truenas-vm", "umbrel-os-vm", "zimaos-vm",
 }
 CTID_START, CTID_END = 200, 250
 
@@ -192,8 +211,10 @@ DOMAIN_FILE = "/etc/samohosting_installer/domain"
 CREDENTIALS_HOST_DIR = Path("/mnt/credentials")
 CREDENTIALS_PUBLIC_TXT = CREDENTIALS_HOST_DIR / "credentials.txt"
 SHARE_HOST_PATH = "/mnt/smb_share"
-SHARE_APPS = {"runtipi", "dockge", "qbittorrent", "nextexplorer", "samba"}
+SHARE_APPS = {"runtipi", "dockge", "jellyfin", "qbittorrent",
+              "nextexplorer", "samba"}
 SAMBA_STACK_DIR = "/opt/stacks/samba"          # DOCKGE_STACKS_DIR в addon-контейнере
+DOCKGE_STACKS_DIR = "/opt/stacks"              # то же для Dockge-CT (conf2 → /compose/<stack>)
 SAMBA_IMAGE = "dockerhub.timeweb.cloud/dperson/samba"
 INSTALL_TIMEOUT = int(os.environ.get("SELFHOST_INSTALL_TIMEOUT", "1800"))
 STATE_LOCK = threading.RLock()
@@ -283,6 +304,132 @@ def container_ip(ctid: int) -> str | None:
         if addr and not addr.startswith("127.") and ":" not in addr:
             return addr
     return None
+
+
+def qm_status(vmid: int) -> str | None:
+    try:
+        result = subprocess.run(["qm", "status", str(vmid)],
+                                capture_output=True, text=True, timeout=15)
+    except Exception:
+        return None
+    if result.returncode != 0:
+        return None
+    for line in result.stdout.splitlines():
+        if line.startswith("status:"):
+            return line.split(":", 1)[1].strip()
+    return "unknown"
+
+
+def vm_config(vmid: int) -> str:
+    try:
+        return subprocess.run(["qm", "config", str(vmid)],
+                              capture_output=True, text=True,
+                              timeout=15).stdout
+    except Exception:
+        return ""
+
+
+def vm_ip(vmid: int) -> str | None:
+    """IP гостя: через qemu-guest-agent, иначе по MAC из ARP-таблицы хоста."""
+    try:
+        result = subprocess.run(
+            ["qm", "guest", "cmd", str(vmid), "network-get-interfaces"],
+            capture_output=True, text=True, timeout=10,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            data = json.loads(result.stdout)
+            if isinstance(data, dict):
+                data = data.get("result") or data.get("return") or []
+            for iface in data if isinstance(data, list) else []:
+                if not isinstance(iface, dict):
+                    continue
+                if (iface.get("name") or "").lower() in ("lo", "loopback"):
+                    continue
+                for addr in iface.get("ip-addresses") or []:
+                    ip = (addr or {}).get("ip-address", "")
+                    kind = (addr or {}).get("ip-address-type", "")
+                    if kind == "ipv4" and ip and not ip.startswith(("127.", "169.254.")):
+                        return ip
+    except Exception:
+        pass
+    # fallback: MAC из net0 -> ip neigh
+    mac = ""
+    for line in vm_config(vmid).splitlines():
+        if line.startswith("net0:"):
+            match = re.search(r"(?:[a-z0-9-]+)=([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})",
+                              line)
+            if match:
+                mac = match.group(1).lower()
+            break
+    if mac:
+        try:
+            out = subprocess.run(["ip", "neigh", "show"],
+                                 capture_output=True, text=True, timeout=10).stdout
+            for line in out.splitlines():
+                match = re.match(r"^(\d+\.\d+\.\d+\.\d+)\b.*\blladdr\s+([0-9a-f:]+)",
+                                 line.strip(), re.I)
+                if match and match.group(2).lower() == mac:
+                    return match.group(1)
+        except Exception:
+            pass
+    return None
+
+
+def host_arch() -> str:
+    try:
+        return subprocess.run(["dpkg", "--print-architecture"],
+                              capture_output=True, text=True, timeout=10
+                              ).stdout.strip() or "unknown"
+    except Exception:
+        return "unknown"
+
+
+def default_bridge() -> str:
+    try:
+        route = subprocess.run(["ip", "-4", "route", "show", "default"],
+                               capture_output=True, text=True, timeout=10).stdout
+        match = re.search(r"\bdev\s+(\S+)", route)
+        if match:
+            return match.group(1)
+    except Exception:
+        pass
+    return "vmbr0"
+
+
+def active_storages(content: str) -> list[str]:
+    try:
+        result = subprocess.run(["pvesm", "status", "-content", content],
+                                capture_output=True, text=True, timeout=15)
+    except Exception:
+        return []
+    names = []
+    for line in result.stdout.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) >= 3 and parts[2] == "active":
+            names.append(parts[0])
+    return names
+
+
+def pick_storage(content: str, preferred: str) -> str:
+    names = active_storages(content)
+    if preferred in names:
+        return preferred
+    return names[0] if names else preferred
+
+
+def used_ids(containers: dict, reserved: set[int] | None = None) -> set[int]:
+    used = set(reserved or set())
+    for info in containers.values():
+        if not isinstance(info, dict):
+            continue
+        for key in ("ctid", "vmid"):
+            value = info.get(key)
+            if value:
+                try:
+                    used.add(int(value))
+                except (TypeError, ValueError):
+                    pass
+    return used
 
 
 def ensure_share_dir() -> None:
@@ -383,8 +530,7 @@ def write_credentials(creds: dict) -> None:
             continue
         login = item.get("login") or item.get("user") or ""
         if app == "samba":
-            line = (f"SMB Share: пользователь {login} / пароль "
-                    f"{item['password']} (гость без пароля тоже допускается)")
+            line = f"SMB Share: пользователь {login} / пароль {item['password']}"
         else:
             line = (f"{CREDENTIAL_NAMES[app]}: логин {login} / пароль "
                     f"{item['password']}")
@@ -676,12 +822,21 @@ def resolve_entry(app: str, ctid: int) -> dict:
     return {"ctid": ctid, "ip": ip, "url": url}
 
 
+def resolve_vm_entry(app: str, vmid: int) -> dict:
+    status = qm_status(vmid)
+    ip = vm_ip(vmid) if status == "running" else None
+    port = APP_PORTS.get(app)
+    scheme = APP_SCHEMES.get(app, "http")
+    url = f"{scheme}://{ip}:{port}" if ip and port else None
+    return {"vmid": vmid, "ip": ip, "url": url, "type": "vm"}
+
+
 def next_ctid(used: set[int]) -> int:
     for ctid in range(CTID_START, CTID_END + 1):
-        if ctid in used or pct_status(ctid) is not None:
+        if ctid in used or pct_status(ctid) is not None or qm_status(ctid) is not None:
             continue
         return ctid
-    raise RuntimeError("свободных CTID в пуле .200–.250 нет")
+    raise RuntimeError("свободных VMID/CTID в пуле .200–.250 нет")
 
 
 def ensure_diagnostics_off() -> None:
@@ -1300,7 +1455,11 @@ def samba_stack_running(ctid: int) -> bool:
 
 def samba_compose(password: str) -> str:
     return f"""# SMB-папка samohosting: общий каталог /mnt/smb_share на хосте.
-# Доступ: гость без пароля (домашняя сеть) или пользователь samohosting.
+# Доступ только пользователю samohosting по логину и паролю.
+# Гостевой доступ отключён: в строке command ниже поле guest=no
+# (-s "имя;путь;browse;readonly;guest;...").
+# Чтобы включить гостя без пароля, добавьте в command -g "map to guest = Bad User"
+# и замените "smb_share;/share;yes;no;no" на "smb_share;/share;yes;no;yes".
 services:
   samba:
     restart: unless-stopped
@@ -1311,8 +1470,74 @@ services:
     volumes:
       - /mnt/smb_share:/share
     image: {SAMBA_IMAGE}
-    command: -g "force user = root" -u "samohosting;{password}" -s "smb_share;/share;yes;no;yes"
+    command: -g "force user = root" -u "samohosting;{password}" -s "smb_share;/share;yes;no;no"
 """
+
+
+def samba_password() -> str:
+    import secrets
+    import string
+    creds = read_credentials()
+    existing = creds.get("samba") or {}
+    password = existing.get("password") or "".join(
+        secrets.choice(string.ascii_letters + string.digits)
+        for _ in range(16))
+    creds["samba"] = {"app": "samba", "name": "SMB Share",
+                      "login": "samohosting", "password": password,
+                      "url": existing.get("url") or ""}
+    write_credentials(creds)
+    return password
+
+
+def ensure_samba_compose(ctid: int) -> tuple[bool, str, bool]:
+    """Пишет актуальный compose.yaml (идемпотентно). Возвращает changed."""
+    content = samba_compose(samba_password())
+    target = f"{SAMBA_STACK_DIR}/compose.yaml"
+    current = subprocess.run(
+        ["pct", "exec", str(ctid), "--", "cat", target],
+        capture_output=True, text=True,
+    ).stdout
+    if current == content:
+        return True, "compose без изменений", False
+    pct_exec(ctid, "mkdir", "-p", SAMBA_STACK_DIR, timeout=15)
+    write = subprocess.run(
+        ["pct", "exec", str(ctid), "--", "sh", "-c",
+         f"cat > {target}"],
+        input=content, text=True, capture_output=True,
+    )
+    if write.returncode != 0:
+        return False, "не удалось записать compose-файл", False
+    return True, "compose обновлён", True
+
+
+def start_samba_stack(ctid: int) -> tuple[bool, str]:
+    env = os.environ.copy()
+    proxy_env(env)
+    try:
+        up = subprocess.run(
+            ["pct", "exec", str(ctid), "--", "bash", "-c",
+             f"cd {SAMBA_STACK_DIR} && docker compose up -d --quiet-pull"],
+            capture_output=True, text=True, timeout=900, env=env,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "SMB: таймаут запуска Samba"
+    if up.returncode != 0:
+        tail = (up.stderr or up.stdout)[-400:]
+        return False, "SMB: docker compose: " + clean_error(tail)
+
+    for _ in range(40):
+        if samba_stack_running(ctid):
+            probe = subprocess.run(
+                ["pct", "exec", str(ctid), "--", "bash", "-c",
+                 "timeout 2 bash -c '</dev/tcp/127.0.0.1/445'"],
+                capture_output=True,
+            )
+            if probe.returncode == 0:
+                break
+        time.sleep(3)
+    else:
+        return False, "SMB: Samba не поднялась (порт 445)"
+    return True, "стек Samba запущен"
 
 
 def install_samba(ctid: int, containers: dict, catalog: dict, ref: str,
@@ -1348,62 +1573,195 @@ def install_samba(ctid: int, containers: dict, catalog: dict, ref: str,
     if not ok:
         return False, "SMB: не удалось смонтировать /mnt/smb_share: " + message
 
-    import secrets
-    import string
-    creds = read_credentials()
-    existing = creds.get("samba") or {}
-    password = existing.get("password") or "".join(
-        secrets.choice(string.ascii_letters + string.digits)
-        for _ in range(16))
-    creds["samba"] = {"app": "samba", "name": "SMB Share",
-                      "login": "samohosting", "password": password,
-                      "url": existing.get("url") or ""}
-    write_credentials(creds)
-
-    pct_exec(ctid, "mkdir", "-p", SAMBA_STACK_DIR, timeout=15)
-    write = subprocess.run(
-        ["pct", "exec", str(ctid), "--", "sh", "-c",
-         f"cat > {SAMBA_STACK_DIR}/compose.yaml"],
-        input=samba_compose(password), text=True, capture_output=True,
-    )
-    if write.returncode != 0:
-        return False, "SMB: не удалось записать compose-файл"
+    if progress_cb:
+        progress_cb(65, "запись compose Samba")
+    ok, message, _ = ensure_samba_compose(ctid)
+    if not ok:
+        return False, "SMB: " + message
 
     if progress_cb:
         progress_cb(70, "запуск Samba")
-    env = os.environ.copy()
-    proxy_env(env)
-    try:
-        up = subprocess.run(
-            ["pct", "exec", str(ctid), "--", "bash", "-c",
-             f"cd {SAMBA_STACK_DIR} && docker compose up -d --quiet-pull"],
-            capture_output=True, text=True, timeout=900, env=env,
-        )
-    except subprocess.TimeoutExpired:
-        return False, "SMB: таймаут запуска Samba"
-    if up.returncode != 0:
-        tail = (up.stderr or up.stdout)[-400:]
-        return False, "SMB: docker compose: " + clean_error(tail)
-
-    for _ in range(40):
-        if samba_stack_running(ctid):
-            probe = subprocess.run(
-                ["pct", "exec", str(ctid), "--", "bash", "-c",
-                 "timeout 2 bash -c '</dev/tcp/127.0.0.1/445'"],
-                capture_output=True,
-            )
-            if probe.returncode == 0:
-                break
-        time.sleep(3)
-    else:
-        return False, "SMB: Samba не поднялась (порт 445)"
+    ok, message = start_samba_stack(ctid)
+    if not ok:
+        return False, message
 
     with DATA_LOCK:
         containers["samba"] = resolve_entry("samba", ctid)
         save_json(CONTAINERS_FILE, containers)
     if progress_cb:
         progress_cb(97, "проверка SMB")
-    return True, "стек Samba запущен"
+    return True, message
+
+
+# Готовые compose-шаблоны для страницы conf2 (ссылки Dockge /compose/<stack>).
+# Перенесены из старого start-samohosting (install.samohosting.ru): движок кладёт
+# их в /opt/stacks Dockge-CT, но не запускает — пользователь стартует из Dockge.
+DOCKGE_STACKS = {
+    "openproject": """# Адрес Вашего OpenProject - http://$IP:1080
+# Логин и пароль для первого входа: admin / admin
+# О приложении: OpenProject — kanban | gantt | задачи | ведение проектов
+# Страница проекта: https://github.com/opf/openproject
+services:
+  openproject:
+    image: dockerhub.timeweb.cloud/openproject/community:13.4
+    environment:
+      - OPENPROJECT_SECRET_KEY_BASE=secret
+      - OPENPROJECT_HOST__NAME=$IP:1080
+      - OPENPROJECT_HTTPS=false
+      - OPENPROJECT_MAIN__CONTENT__LANGUAGE=english
+    volumes:
+      - /opt/openproject/Files/AppData/openproject/pgdata:/var/openproject/pgdata
+      - /opt/openproject/Files/AppData/openproject/logs:/var/log/supervisor
+      - /opt/openproject/Files/AppData/openproject/static:/var/openproject/assets
+    ports:
+      - 1080:8080
+    restart: unless-stopped
+networks: {}
+""",
+    "dockur-windows": """# Адрес Вашего dockur-windows - http://$IP:8106
+# По умолчанию создаётся пользователь USERNAME: samohosting / PASSWORD: samohosting
+# О приложении: запуск виртуальной машины Windows в Docker-контейнере
+# Страница проекта: https://github.com/dockur/windows
+services:
+  windowstinycore:
+    image: dockerhub.timeweb.cloud/dockurr/windows
+    container_name: windowstinycore
+    environment:
+      VERSION: core11
+      REGION: en-US
+      KEYBOARD: en-US
+      DISK_SIZE: 10G
+      RAM_SIZE: 4G
+      CPU_CORES: "4"
+      USERNAME: samohosting
+      PASSWORD: samohosting
+      KVM: "N"
+    cap_add:
+      - NET_ADMIN
+    ports:
+      - 8106:8006
+      - 3319:3389/tcp
+      - 3319:3389/udp
+    stop_grace_period: 2m
+networks: {}
+""",
+    "dockur-macos": """# Адрес Вашего dockur-macos - http://$IP:8107
+# О приложении: запуск виртуальной машины macOS в Docker-контейнере
+# Страница проекта: https://github.com/dockur/macos
+services:
+  macos:
+    image: dockerhub.timeweb.cloud/dockurr/macos
+    container_name: macos
+    environment:
+      VERSION: "13"
+      KVM: "N"
+    cap_add:
+      - NET_ADMIN
+    ports:
+      - 8107:8006
+      - 5900:5900/tcp
+      - 5900:5900/udp
+    stop_grace_period: 2m
+networks: {}
+""",
+    "webtop": """# Адрес Вашего docker-webtop - http://$IP:3000
+# О приложении: Webtop — Linux в браузере (linuxserver/docker-webtop)
+# Страница проекта: https://github.com/linuxserver/docker-webtop
+services:
+  webtop:
+    image: lscr.io/linuxserver/webtop:latest
+    container_name: webtop
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Etc/UTC
+      - TITLE=SAMOHOSTING
+    volumes:
+      - /opt/webtop/data:/config
+      - /var/run/docker.sock:/var/run/docker.sock
+    ports:
+      - 3000:3000
+      - 3001:3001
+    shm_size: "1gb"
+    restart: unless-stopped
+networks: {}
+""",
+    "emulatorjs": """# Адрес панели настроек emulatorjs - http://$IP:3005
+# Адрес игровой страницы emulatorjs - http://$IP:85
+# О приложении: Emulatorjs — эмулятор ретро-игр в браузере
+# Страница проекта: https://docs.linuxserver.io/images/docker-emulatorjs/
+services:
+  emulatorjs:
+    image: lscr.io/linuxserver/emulatorjs:latest
+    container_name: emulatorjs
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Etc/UTC
+      - SUBFOLDER=/
+    volumes:
+      - /opt/emulatorjs/config:/config
+      - /opt/emulatorjs/data:/data
+    ports:
+      - 3005:3000
+      - 85:80
+    restart: unless-stopped
+networks: {}
+""",
+    "libreoffice": """# Адрес Вашего LibreOffice - http://$IP:3006
+# О приложении: офисные приложения в браузере (linuxserver/libreoffice)
+# Страница проекта: https://docs.linuxserver.io/images/docker-libreoffice/
+services:
+  libreoffice:
+    image: lscr.io/linuxserver/libreoffice:latest
+    container_name: libreoffice
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Etc/UTC
+    volumes:
+      - /opt/libreoffice/config:/config
+    ports:
+      - 3006:3000
+    restart: unless-stopped
+networks: {}
+""",
+}
+
+
+def ensure_dockge_stacks(ctid: int, host_ip: str | None = None) -> tuple[bool, str]:
+    """Создаёт готовые compose-шаблоны в /opt/stacks Dockge-CT (без запуска)."""
+    host_ip = host_ip or host_lan_ip()
+    pct_exec(ctid, "mkdir", "-p", DOCKGE_STACKS_DIR, timeout=15)
+    errors, updated = [], 0
+    for name, template in DOCKGE_STACKS.items():
+        content = template.replace("$IP", host_ip)
+        target = f"{DOCKGE_STACKS_DIR}/{name}/compose.yaml"
+        current = subprocess.run(
+            ["pct", "exec", str(ctid), "--", "cat", target],
+            capture_output=True, text=True,
+        ).stdout
+        if current == content:
+            continue
+        pct_exec(ctid, "mkdir", "-p", f"{DOCKGE_STACKS_DIR}/{name}", timeout=15)
+        write = subprocess.run(
+            ["pct", "exec", str(ctid), "--", "sh", "-c",
+             f"cat > {target}"],
+            input=content, text=True, capture_output=True,
+        )
+        if write.returncode != 0:
+            errors.append(name)
+        else:
+            updated += 1
+    if errors:
+        return False, "не записаны compose: " + ", ".join(errors)
+    total = len(DOCKGE_STACKS)
+    suffix = f" (обновлено {updated})" if updated else ""
+    return True, f"готовые compose для Dockge: {total} шт.{suffix}"
 
 
 def run_install(app_id: str, ctid: int, res: dict, ref: str, log_path: Path,
@@ -1484,6 +1842,82 @@ def run_install(app_id: str, ctid: int, res: dict, ref: str, log_path: Path,
         return True, f"контейнер {ctid} создан ({status})"
     tail = log_path.read_text(errors="replace")[-4000:]
     return False, "ошибка: " + clean_error(tail)
+
+
+def run_vm_install(app_id: str, vmid: int, res: dict, ref: str,
+                   log_path: Path, progress_cb=None) -> tuple[bool, str]:
+    """Создаёт VM через vm/<app>.sh Community Scripts в unattended-режиме."""
+    if app_id == "netbird-server" and not os.environ.get("VM_NETBIRD_DOMAIN"):
+        return False, "нужен публичный домен (VM_NETBIRD_DOMAIN) для NetBird"
+    script = f"{RAW_BASE}/{ref}/vm/{app_id}.sh"
+    env = helper_env()
+    env.update({
+        "VM_UNATTENDED": "1",
+        "VM_VMID": str(vmid),
+        "VM_HOSTNAME": app_id,
+        "VM_CORES": str(res["cores"]),
+        "VM_RAM": str(res["ram"]),
+        "VM_DISK_SIZE": f"{res['disk']}G",
+        "VM_STORAGE": pick_storage("images", "local-lvm"),
+        "VM_ISO_STORAGE": pick_storage("iso", "local"),
+        "VM_BRIDGE": default_bridge(),
+        "VM_START": "yes",
+        "var_verbose": "yes",
+        "COMMUNITY_SCRIPTS_URL": f"{RAW_BASE}/{ref}",
+        "COMMUNITY_SCRIPTS_CORE_URL": CORE_URL,
+        "TERM": "xterm",
+    })
+    proxy_env(env)
+
+    stop = threading.Event()
+
+    def watch() -> None:
+        last, phase = 0, "создание VM"
+        moved = time.time()
+        while not stop.is_set():
+            new_pct, new_phase = detect_progress(log_path, last)
+            if new_pct > last:
+                last, phase = new_pct, new_phase
+                moved = time.time()
+            elif last < 96 and time.time() - moved > 20:
+                last += 1
+                moved = time.time()
+            if progress_cb:
+                progress_cb(last, phase)
+            stop.wait(1.0)
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    try:
+        with log_path.open("w", encoding="utf-8") as log:
+            log.write(f"# {now()} {app_id} vmid={vmid}\n# {script}\n")
+            log.flush()
+            try:
+                result = subprocess.run(
+                    ["bash", "-c",
+                     f'curl -fsSL {script} -o /tmp/selfhost-{app_id}.sh && '
+                     f'bash /tmp/selfhost-{app_id}.sh default'],
+                    input="y\ny\ny\n", text=True,
+                    env=env, stdout=log, stderr=subprocess.STDOUT,
+                    timeout=INSTALL_TIMEOUT,
+                )
+            except subprocess.TimeoutExpired:
+                log.write(f"\n# таймаут {INSTALL_TIMEOUT}s\n")
+                return False, "таймаут создания VM"
+            finally:
+                log.flush()
+    finally:
+        stop.set()
+        watcher.join(timeout=2)
+
+    status = qm_status(vmid)
+    if result.returncode == 0 and status is not None:
+        message = f"VM {vmid} создана ({status})"
+        if app_id in VM_MANUAL_APPS:
+            message += "; завершите установку в консоли Proxmox"
+        return True, message
+    tail = log_path.read_text(errors="replace")[-4000:]
+    return False, "ошибка VM: " + clean_error(tail)
 
 
 # --- Dashy ------------------------------------------------------------------
@@ -2146,7 +2580,9 @@ def configure_dashy(dashy_ctid: int, containers: dict, host_ip: str,
 
 def sync_containers(containers: dict, catalog: dict) -> None:
     """Подтягивает IP/URL всех известных контейнеров и находит созданные ранее."""
-    known = {app["id"] for app in catalog.get("apps", [])}
+    app_types = {app["id"]: (app.get("type") or "ct")
+                 for app in catalog.get("apps", [])}
+    known = set(app_types)
     try:
         listing = subprocess.run(["pct", "list"], capture_output=True,
                                  text=True, timeout=10).stdout
@@ -2157,10 +2593,34 @@ def sync_containers(containers: dict, catalog: dict) -> None:
         if len(parts) < 2 or not parts[0].isdigit():
             continue
         ctid, name = int(parts[0]), parts[-1]
-        if name in known and name not in containers:
+        if name in known and app_types.get(name) == "ct" and name not in containers:
             containers[name] = {"ctid": ctid, "ip": None, "url": None}
+    try:
+        qmlist = subprocess.run(["qm", "list"], capture_output=True,
+                                text=True, timeout=10).stdout
+    except Exception:
+        qmlist = ""
+    for line in qmlist.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 2 or not parts[0].isdigit():
+            continue
+        vmid, name = int(parts[0]), parts[1]
+        if name in known and app_types.get(name) == "vm" and name not in containers:
+            containers[name] = {"vmid": vmid, "ip": None, "url": None,
+                                "type": "vm"}
     for app, info in list(containers.items()):
-        ctid = (info or {}).get("ctid")
+        if not isinstance(info, dict):
+            continue
+        if app_types.get(app) == "vm" or info.get("vmid"):
+            vmid = info.get("vmid")
+            status = qm_status(int(vmid)) if vmid else None
+            if status == "running":
+                containers[app] = resolve_vm_entry(app, int(vmid))
+            elif status is None and vmid:
+                # VM удалена (как и CT ниже) — запись больше не нужна.
+                del containers[app]
+            continue
+        ctid = info.get("ctid")
         status = pct_status(int(ctid)) if ctid else None
         if status == "running":
             containers[app] = resolve_entry(app, int(ctid))
@@ -2220,6 +2680,10 @@ def main() -> int:
     sync_containers(containers, catalog)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     parallel = default_parallelism()
+    # VM-скрипты community-scripts ставят пакеты на хост (apt/libguestfs) —
+    # при параллельном запуске нескольких VM возможны конфликты apt-lock.
+    if any(app_resources(catalog, app)["type"] == "vm" for app in apps):
+        parallel = 1
     state = {
         "running": True,
         "pid": os.getpid(),
@@ -2300,6 +2764,8 @@ def main() -> int:
         with DATA_LOCK:
             existing = dict(containers.get(app) or {})
         ctid = existing.get("ctid")
+        res = app_resources(catalog, app)
+        is_vm = res["type"] == "vm"
 
         if app == "samba":
             with DATA_LOCK:
@@ -2314,16 +2780,25 @@ def main() -> int:
                     containers["samba"] = resolve_entry("samba", int(ctid))
                     save_json(CONTAINERS_FILE, containers)
                 mount_share(int(ctid))
-                update(app, status="skipped", ctid=int(ctid),
-                       message=f"уже установлен (CT {ctid})")
-                bump("skipped")
+                ok_c, msg_c, changed = ensure_samba_compose(int(ctid))
+                if ok_c and changed:
+                    ok_s, msg_s = start_samba_stack(int(ctid))
+                else:
+                    ok_s, msg_s = ok_c, msg_c
+                if not ok_s:
+                    update(app, status="failed", message=msg_s, progress=100,
+                           phase="")
+                    bump("failed")
+                else:
+                    suffix = "; compose обновлён" if changed else ""
+                    update(app, status="skipped", ctid=int(ctid),
+                           message=f"уже установлен (CT {ctid}){suffix}")
+                    bump("skipped")
                 return
             with DATA_LOCK:
                 if not ctid:
-                    used = {int(v.get("ctid")) for v in containers.values()
-                            if isinstance(v, dict) and v.get("ctid")} | reserved_ctids
                     try:
-                        ctid = next_ctid(used)
+                        ctid = next_ctid(used_ids(containers, reserved_ctids))
                     except RuntimeError as exc:
                         update(app, status="failed", message=str(exc))
                         bump("failed")
@@ -2359,6 +2834,54 @@ def main() -> int:
             bump("failed")
             return
 
+        if is_vm:
+            vmid = existing.get("vmid")
+            if vmid and qm_status(int(vmid)) is not None:
+                with DATA_LOCK:
+                    containers[app] = resolve_vm_entry(app, int(vmid))
+                    save_json(CONTAINERS_FILE, containers)
+                update(app, status="skipped", vmid=int(vmid),
+                       message=f"уже установлен (VM {vmid})")
+                bump("skipped")
+                return
+            required_arch = VM_REQUIRED_ARCH.get(app)
+            if required_arch and host_arch() != required_arch:
+                update(app, status="unsupported",
+                       message=f"нужна архитектура {required_arch} "
+                               f"(хост: {host_arch()})")
+                bump("unsupported")
+                return
+            with DATA_LOCK:
+                if not vmid:
+                    try:
+                        vmid = next_ctid(used_ids(containers, reserved_ctids))
+                    except RuntimeError as exc:
+                        update(app, status="failed", message=str(exc))
+                        bump("failed")
+                        return
+                    reserved_ctids.add(int(vmid))
+                else:
+                    vmid = int(vmid)
+            set_current(app, True)
+            cb = make_progress(app)
+            update(app, status="running", vmid=int(vmid),
+                   message="создаём VM…", progress=0, phase="подготовка VM")
+            ok, message = run_vm_install(app, int(vmid), res, ref,
+                                         LOG_DIR / f"{app}.log",
+                                         progress_cb=cb)
+            if ok:
+                with DATA_LOCK:
+                    containers[app] = resolve_vm_entry(app, int(vmid))
+                    save_json(CONTAINERS_FILE, containers)
+                bump("ok")
+                update(app, status="ok", message=message, progress=100, phase="")
+            else:
+                bump("failed")
+                update(app, status="failed", message=message, progress=100,
+                       phase="")
+            set_current(app, False)
+            return
+
         if ctid and pct_status(int(ctid)) is not None:
             with DATA_LOCK:
                 ok_ip, ip_info = assign_static_ip(int(ctid), containers)
@@ -2371,16 +2894,18 @@ def main() -> int:
                     configure_qbittorrent(int(ctid))
             if app == "nextexplorer":
                 mount_credentials_dir(int(ctid))
+            extra_msg = ""
+            if app == "dockge":
+                ok_st, msg_st = ensure_dockge_stacks(int(ctid), host)
+                if not ok_st:
+                    update(app, status="failed", message=msg_st, progress=100,
+                           phase="")
+                    bump("failed")
+                    return
+                extra_msg = "; " + msg_st
             update(app, status="skipped", ctid=int(ctid),
-                   message=f"уже установлен (CT {ctid})")
+                   message=f"уже установлен (CT {ctid}){extra_msg}")
             bump("skipped")
-            return
-
-        res = app_resources(catalog, app)
-        if res["type"] != "ct":
-            update(app, status="unsupported",
-                   message="VM-приложение: установка через qm пока не реализована")
-            bump("unsupported")
             return
 
         install_url = f"{RAW_BASE}/{ref}/install/{app}-install.sh"
@@ -2394,10 +2919,8 @@ def main() -> int:
 
         with DATA_LOCK:
             if not ctid:
-                used = {int(v.get("ctid")) for v in containers.values()
-                        if isinstance(v, dict) and v.get("ctid")} | reserved_ctids
                 try:
-                    ctid = next_ctid(used)
+                    ctid = next_ctid(used_ids(containers, reserved_ctids))
                 except RuntimeError as exc:
                     update(app, status="failed", message=str(exc))
                     bump("failed")
@@ -2422,6 +2945,13 @@ def main() -> int:
                    progress=0, phase="подготовка")
             ok, message = run_install(app, ctid, res, ref, LOG_DIR / f"{app}.log",
                                       progress_cb=cb)
+        if ok and app == "dockge":
+            ok_st, msg_st = ensure_dockge_stacks(ctid, host)
+            if not ok_st:
+                ok, message = False, ("Dockge установлен, но compose-шаблоны "
+                                      "не созданы: " + msg_st)
+            else:
+                message += f"; {msg_st}"
         if ok:
             with DATA_LOCK:
                 ok_ip, ip_info = assign_static_ip(ctid, containers)

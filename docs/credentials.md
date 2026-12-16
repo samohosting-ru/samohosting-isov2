@@ -9,7 +9,7 @@
    - **qBittorrent** — helper-скрипт генерирует пароль и пишет его в
      `/root/qbittorrent.creds` внутри контейнера;
    - **SMB Share** — пользователя `samohosting` и пароль создаёт движок
-     (гость тоже допускается);
+     (гостевой доступ отключён);
    - **Uptime Kuma** — пароль нужен, чтобы заранее создать админа и мониторы
      (см. `docs/uptime-kuma.md`).
 2. **Сервисы с первичной регистрацией** — аккаунт создаёт сам пользователь при
@@ -41,7 +41,7 @@ http://<nextexplorer-ip>:3000/open/credentials/credentials.txt
 
 qBittorrent: логин admin / пароль …  [http://…:8090]
 Uptime Kuma: логин admin / пароль …  [http://…:3001]
-SMB Share: пользователь samohosting / пароль … (гость без пароля тоже допускается)  [smb://…/smb_share]
+SMB Share: пользователь samohosting / пароль …  [smb://…/smb_share]
 ```
 
 Копий в `/root` и отдельного JSON-файла нет — движок сам читает и пишет этот

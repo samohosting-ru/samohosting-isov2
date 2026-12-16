@@ -39,7 +39,9 @@ python3 catalog/build.py --upstream /tmp/opencode/ProxmoxVE --strict
 Правило ресурсов: если в скрипте несколько веток (Debian/Alpine), берётся
 **максимальное** значение — консервативно для fit-проверки. Если значения нет или оно
 нечисловое — класс-дефолт (2 CPU / 1024 MB / 8 GB) и `estimated: true`.
-Сейчас оценочных 53 из 745.
+Для VM-скриптов ресурсы читаются из `CORE_COUNT` / `RAM_SIZE` / `DISK_SIZE`
+в `default_settings` (максимальное значение при нескольких ветках).
+Сейчас оценочных 39 из 745.
 
 Пропускаются: базовые ОС (`debian`, `alpine`, `ubuntu`, `fedora`…, их `*-vm`),
 служебные `add-*`, `clean-*`, `cron-*`, `pve-scripts-local`. Итого 21 пропуск.
@@ -68,7 +70,7 @@ productivity → infra → other`.
   "apps": [{"id": "jellyfin", "name": "Jellyfin", "type": "ct", "group": "media",
             "tags": ["media"], "privileged": false,
             "resources": {"cores": 2, "ram_mb": 2048, "disk_gb": 16, "estimated": false}}],
-  "stats": {"apps": 745, "skipped": 21, "estimated": 53}
+  "stats": {"apps": 745, "skipped": 21, "estimated": 39}
 }
 ```
 
@@ -174,7 +176,7 @@ Immich временно убран из фирменного пресета на
 ## 6. Текущий результат
 
 ```
-upstream bbbcf06, приложений 746 (745 upstream + samba), пропущено 21, оценочных 53
+upstream bbbcf06, приложений 746 (745 upstream + samba), пропущено 21, оценочных 39
 Фото 5 · Медиа 148 · Файлы 57 · Дом 52 · Сеть 81 · Разработка 93 ·
 Мониторинг 44 · Безопасность 23 · Продуктивность 182 · Инфраструктура 17 · Другое 44
 ```

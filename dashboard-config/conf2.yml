@@ -1,6 +1,7 @@
 appConfig:
   layout: masonry
   iconSize: large
+  language: ru
 pageInfo:
   title: START.SAMOHOSTING.RU
   description: >-
@@ -26,7 +27,7 @@ sections:
     items:
       - &ref_0
         title: samohosting.ru
-        description: сайт | youtube | telegram | чаты
+        description: сайт | youtube | telegram | форум
         icon: >-
           https://raw.githubusercontent.com/LiaGen/samohosting/main/samohostinglogo4round.png
         url: https://www.samohosting.ru/
@@ -36,7 +37,7 @@ sections:
         title: Dockge - как использовать
         description: by samohosting.ru
         icon: fab fa-youtube
-        url: https://www.youtube.com/@samohosting
+        url: https://youtu.be/CNfBxfE_xVs?si=K7XpmbAcMu0Frkp4
         target: newtab
         id: 1_89234_dockge
       - &ref_2
@@ -80,7 +81,7 @@ sections:
         title: 'Скрипты для Proxmox '
         description: Proxmox VE Helper-Scripts
         icon: >-
-          https://raw.githubusercontent.com/community-scripts/ProxmoxVE/main/misc/images/logo.png
+          https://github.com/community-scripts/ProxmoxVE/raw/main/.github/assets/community-scripts.png
         url: https://community-scripts.github.io/ProxmoxVE/
         target: newtab
         statusCheck: true
@@ -106,7 +107,7 @@ sections:
           делает много полезного, в том числе отключает табличку напоминание на
           входе
         icon: >-
-          https://raw.githubusercontent.com/community-scripts/ProxmoxVE/main/misc/images/logo.png
+          https://github.com/community-scripts/ProxmoxVE/raw/main/.github/assets/community-scripts.png
         url: >-
           https://community-scripts.github.io/ProxmoxVE/scripts?id=post-pve-install
         target: newtab
@@ -117,7 +118,7 @@ sections:
         title: IP-TAGS
         description: добавляет ip теги контейнерам
         icon: >-
-          https://raw.githubusercontent.com/community-scripts/ProxmoxVE/main/misc/images/logo.png
+          https://github.com/community-scripts/ProxmoxVE/raw/main/.github/assets/community-scripts.png
         url: https://community-scripts.github.io/ProxmoxVE/scripts?id=add-lxc-iptag
         target: newtab
         statusCheck: true

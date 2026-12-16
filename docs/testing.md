@@ -105,8 +105,8 @@ APT-кэшером тот же прогон занимал ~8 мин; кэшер
 
 Samba и Dockge — **два разных контейнера**: CT203 `dockge-addon` и CT204
 `samba-addon` (внутри `docker ps`: `dockge-dockge-1` + `samba`, healthy;
-`/opt/stacks/samba/compose.yaml`). `/mnt/smb_share` смонтирован в CT202–CT206;
-qBittorrent пишет загрузки в `/mnt/smb_share`; дашборд — 88 ссылок: SAMBA →
+`/opt/stacks/samba/compose.yaml`). `/mnt/smb_share` смонтирован в CT200 (Jellyfin),
+CT202–CT206; qBittorrent пишет загрузки в `/mnt/smb_share`; дашборд — 88 ссылок: SAMBA →
 `http://192.168.1.205:5001/compose/samba` (Dockge Samba-CT), «SMB Share (сеть)» →
 `smb://192.168.1.205/smb_share`, «Пароли и доступы» →
 `/open/credentials/credentials.txt` (nextExplorer); Uptime Kuma — 9 мониторов.
@@ -119,6 +119,22 @@ SMB Share); вход qBittorrent (204) и Samba (`smbclient`) подтвержд
 После установки в контейнерах 0 proxy/apt-файлов; заглушки :8000 нет; в
 `/mnt/smb_share` 0 файлов. Подробности — `docs/credentials.md`,
 `docs/performance.md`, `docs/smb-share.md`.
+
+### 5.0.1 Дополнительно проверено 2026-12-16 (VM 900)
+
+- **Jellyfin → SMB:** `pct config 200` содержит `mp0: /mnt/smb_share,mp=/mnt/smb_share`;
+  внутри CT200 создаётся/читается файл в `/mnt/smb_share`.
+- **Samba без гостя:** `smbclient //192.168.1.205/smb_share -N` →
+  `NT_STATUS_ACCESS_DENIED`; вход `-U 'samohosting%<пароль>'` успешен;
+  в `/opt/stacks/samba/compose.yaml` `guest=no` и комментарий, как включить гостя.
+- **Compose Dockge (conf2):** в CT203 созданы 6 стеков в `/opt/stacks/`
+  (`dockur-windows`, `webtop`, `dockur-macos`, `openproject`, `emulatorjs`,
+  `libreoffice`); `http://192.168.1.204:5001/compose/<stack>` отвечает 200.
+- **VM-установка:** `python3 install.py --apps mikrotik-routeros` создал VM 208
+  (2 CPU / 512 MB / 8 GB, `running`); повторный запуск — `skipped` без дубля.
+- **Тексты дашборда:** правки из живого Dashy перенесены в `dashboard-config/conf.yml`
+  и `conf2.yml` (форум, WEBGUI PVE, nextExplorer, язык ru, ссылка Dockge, иконки
+  Community Scripts).
 
 ### 5.0.1 Ручной выбор: кнопка «Установить» и случайные наборы
 
@@ -221,6 +237,7 @@ SMB Share); вход qBittorrent (204) и Samba (`smbclient`) подтвержд
 | `uptimekuma` | лёгкий сервис с health |
 | `forgejo` | база + git, проверка зависимостей |
 | `haos-vm` | тип VM, проверка `qm`-ветки |
+| `mikrotik-routeros` | лёгкая VM, быстрый образ, проверка unattended-режима `vm/` |
 
 ### 5.5 Железо
 

@@ -54,7 +54,7 @@ sections:
         id: 0_22831_
       - &ref_1
         title: samohosting.ru
-        description: сайт | youtube | telegram | чаты
+        description: сайт | youtube | telegram | форум
         icon: >-
           https://raw.githubusercontent.com/LiaGen/samohosting/main/samohostinglogo4round.png
         url: https://www.samohosting.ru/
@@ -93,7 +93,7 @@ sections:
     items:
       - &ref_3
         title: Proxmox Server WEBUI
-        description: отредактируйте ссылку
+        description: WEBGUI PVE
         icon: >-
           https://cdn.jsdelivr.net/gh/walkxcode/dashboard-icons/png/proxmox-light.png
         url: http://IP_ВАШЕГО_PROXMOX:8006/
@@ -145,10 +145,9 @@ sections:
         statusCheckAcceptCodes: '200'
         id: 4_16241_syncthing
       - &ref_8
-        title: Веб-файл браузер
-        description: login admin, пароль генерируется в логах => http://localhost:5001/compose/filebrowser
-        icon: >-
-          https://cdn.jsdelivr.net/gh/walkxcode/dashboard-icons/png/filebrowser.png
+        title: nextExplorer
+        description: файловый менеджер с доступом к общей папке
+        icon: https://cdn.jsdelivr.net/gh/walkxcode/dashboard-icons/png/nextexplorer.png
         url: http://localhost:1001
         target: newtab
         statusCheck: true
