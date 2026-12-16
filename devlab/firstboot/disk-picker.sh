@@ -9,6 +9,9 @@
 #
 # Вывод интерфейса идёт на /dev/tty1 (не в stdout!): stdout — это answer-файл,
 # который unconfigured.sh перенаправляет в /run/automatic-installer-answers.
+# Сеть по DHCP проверяется здесь же (после dhclient из unconfigured.sh):
+# при наличии IPv4 адрес показывается на экране диска, без IPv4 установка
+# останавливается с предупреждением, чтобы не получить хост с 0.0.0.0.
 
 set -u
 
@@ -159,6 +162,32 @@ setup_tty() {
 
 setup_tty
 
+# Проверка сети выполняется после dhclient из unconfigured.sh и до старта
+# автоустановщика. Без IPv4 установка дала бы хост с 0.0.0.0 и нерабочий
+# firstboot — поэтому останавливаемся сразу на экране выбора диска.
+detect_ipv4() {
+  local out="" addr
+  if [ "${SELFHOST_PICKER_IPV4+x}" = "x" ]; then
+    printf '%s\n' "$SELFHOST_PICKER_IPV4"
+    return 0
+  fi
+  if command -v ip >/dev/null 2>&1; then
+    out="$(ip -4 -o addr show scope global 2>/dev/null | awk '
+      { for (i = 1; i <= NF; i++) if ($i == "inet") {
+          split($(i + 1), a, "/"); print a[1] } }')"
+  fi
+  if [ -z "$out" ] && command -v hostname >/dev/null 2>&1; then
+    out="$(hostname -I 2>/dev/null | tr ' ' '\n')"
+  fi
+  for addr in $out; do
+    case "$addr" in
+      ""|0.0.0.0|127.*|169.254.*) continue ;;
+      *.*.*.*) printf '%s\n' "$addr"; return 0 ;;
+    esac
+  done
+  return 0
+}
+
 if [ "${#NAMES[@]}" -eq 0 ]; then
   {
     printf '\033[2J\033[H'
@@ -168,6 +197,21 @@ if [ "${#NAMES[@]}" -eq 0 ]; then
     printf 'Нажмите Enter для выхода.\n'
   } >"$TTY_DEV"
   IFS= read -rsn1 <"$TTY_DEV" || true
+  exit 1
+fi
+
+NET_IPV4="$(detect_ipv4)"
+if [ -z "$NET_IPV4" ]; then
+  {
+    printf '\033[2J\033[H'
+    printf '\033[1;33mProxmox Samohosting Edition v2\033[0m\n\n'
+    printf '\033[1;31mВНИМАНИЕ: сеть по DHCP не получена (нет IPv4-адреса)!\033[0m\n\n'
+    printf 'Установка остановлена, чтобы не получить систему с адресом 0.0.0.0.\n\n'
+    printf 'Проверьте сетевой кабель, роутер и DHCP-сервер,\n'
+    printf 'затем перезагрузите компьютер и повторите установку.\n'
+  } >"$TTY_DEV"
+  IFS= read -rsn1 <"$TTY_DEV" || true
+  sleep 86400
   exit 1
 fi
 
@@ -185,6 +229,7 @@ draw() {
   {
     printf '\033[2J\033[H'
     printf '\033[1;33mProxmox Samohosting Edition v2\033[0m\n\n'
+    printf '\033[1;32mСеть (DHCP): %s\033[0m\n\n' "$NET_IPV4"
     printf 'Уважаемый пользователь, сейчас будет произведена установка\n'
     printf 'Proxmox Samohosting Edition v2:\n'
     printf '  - полностью в автоматическом режиме;\n'

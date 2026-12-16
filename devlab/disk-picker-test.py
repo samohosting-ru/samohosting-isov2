@@ -48,7 +48,8 @@ def main() -> int:
         real.chmod(0o755)
 
         def run_case(name: str, disks: list, answer: str, keys: list,
-                     expect_rc: int = 0, expect_out_sub: str = "") -> str:
+                     expect_rc: int | None = 0, expect_out_sub: str = "",
+                     ipv4: str = "192.168.1.50", blocked: bool = False) -> str:
             sysb = base / f"sys-{name}"
             sysb.mkdir()
             for d in disks:
@@ -62,6 +63,7 @@ def main() -> int:
                 "SELFHOST_SYS_BLOCK": str(sysb),
                 "SELFHOST_FETCH_ANSWER_REAL": str(real),
                 "FAKE_ANSWER": str(ans),
+                "SELFHOST_PICKER_IPV4": ipv4,
             })
             p = subprocess.Popen(
                 [str(base / "proxmox-fetch-answer")],
@@ -86,6 +88,28 @@ def main() -> int:
                         ui += os.read(master, 65536)
                     except OSError:
                         break
+            if blocked:
+                end = time.time() + 1.0
+                while time.time() < end:
+                    r, _, _ = select.select([master], [], [], 0.1)
+                    if r:
+                        try:
+                            ui += os.read(master, 65536)
+                        except OSError:
+                            break
+                assert p.poll() is None, (name, "процесс завершился без сети")
+                ui_text = ui.decode("utf-8", "replace")
+                os.close(master)
+                os.close(slave)
+                assert "сеть по DHCP не получена" in ui_text, (name, ui_text[-600:])
+                assert "0.0.0.0" in ui_text, (name, ui_text[-600:])
+                p.terminate()
+                try:
+                    p.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
+                return ui_text
             p.wait(timeout=5)
             out = p.stdout.read().decode()
             err = p.stderr.read().decode()
@@ -95,6 +119,7 @@ def main() -> int:
             assert p.returncode == expect_rc, (name, p.returncode, err)
             assert expect_out_sub in out, (name, out)
             if expect_rc == 0:
+                assert "Сеть (DHCP): 192.168.1.50" in ui_text, (name, ui_text[:300])
                 assert "Продолжить" in ui_text, (name, ui_text[:200])
                 assert "первая часть установки ОС" in ui_text, (name, ui_text[-600:])
                 assert "Удалите установочную флешку" in ui_text or \
@@ -126,6 +151,8 @@ def main() -> int:
         )
         run_case("explicit", disks, explicit, [b"\r", b"\r"],
                  expect_out_sub='disk-list = ["sdb"]')
+        run_case("nodhcp", disks, auto_answer, [b"\r"],
+                 ipv4="", blocked=True)
         run_case("nodisk", [], auto_answer, [b"\r"], expect_rc=1)
         print("disk-picker: все сценарии ok")
         return 0
