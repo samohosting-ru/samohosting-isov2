@@ -891,8 +891,7 @@ def draw(scr, sel, msg, ip, state, failed, checked, facts, countdown=None, catal
                 fixed = list(segments)
                 text_last, lvl_last = fixed[-1]
                 if "Установка не блокируется" in text_last:
-                    fixed[-1] = ("Автоустановка недоступна из-за размера диска.",
-                                 lvl_last)
+                    fixed[-1] = (" Автоустановка недоступна.", lvl_last)
                 fit = (level, line1, fixed)
         draw_fit(scr, h - 8, fit, w)
     line(h - 3, f"  Хост {ip}   |   Прокси: "
