@@ -37,14 +37,21 @@ http://<nextexplorer-ip>:3000/open/credentials/credentials.txt
 про SMB на PVE-хосте:
 
 ```
-Доступы Proxmox Selfhosting Edition
+Доступы Proxmox Samohosting Edition v 2.0
 
 qBittorrent: логин admin / пароль …  [http://…:8090]
 Uptime Kuma: логин admin / пароль …  [http://…:3001]
 SMB Share: пользователь samohosting / пароль …  [smb://…/smb_share]
 
 Для подключения SMB к PVE-хосту используйте логин и пароль из строки SMB Share.
+На PVE-хосте для подключения SMB создан сервис selfhost-smb-mount.service.
 Сменить логин/пароль SMB на PVE-хосте: nano /mnt/credentials/credentials.txt
+
+Чтобы изменить пароль SMB Share:
+1. Откройте Dockge Samba-CT: http://<samba-ip>:5001/compose/samba
+2. Остановите контейнер samba.
+3. Измените настройки: смените пароль в command (-u "samohosting;<пароль>") и сохраните.
+4. Запустите стек.
 ```
 
 Копий в `/root` и отдельного JSON-файла нет — движок сам читает и пишет этот

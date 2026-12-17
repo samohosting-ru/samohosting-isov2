@@ -238,6 +238,23 @@ def engine_alive(state):
     return False
 
 
+def running_install_state():
+    """Вернуть state живой установки, если движок ещё работает."""
+    state = load_install_state() or {}
+    if state.get("running") and engine_alive(state):
+        return state
+    return None
+
+
+def install_preset_from_state(state):
+    """Собрать структуру пресета из install-state.json."""
+    return {
+        "name": state.get("name") or "набор",
+        "apps": [item.get("id") for item in (state.get("apps") or [])
+                 if item.get("id")],
+    }
+
+
 def update_log(text):
     try:
         with open(UPDATE_LOG, "a", encoding="utf-8") as fh:
@@ -303,8 +320,7 @@ def launch_install(preset):
     global _PENDING_LAUNCH_PID
     if _launch_pending():
         return False
-    current = load_install_state() or {}
-    if current.get("running") and engine_alive(current):
+    if running_install_state():
         return False
     apps = [app for app in (preset.get("apps") or []) if app]
     if not apps:
@@ -1193,14 +1209,10 @@ def main():
     install_preset = None
     install_debug = False
     install_debug_idx = 0
-    initial = load_install_state()
-    if initial and initial.get("running") and engine_alive(initial):
+    initial = running_install_state()
+    if initial:
         # При повторном/ручном запуске TUI показываем прогресс идущей установки.
-        install_preset = {
-            "name": initial.get("name") or "набор",
-            "apps": [a.get("id") for a in (initial.get("apps") or [])
-                     if a.get("id")],
-        }
+        install_preset = install_preset_from_state(initial)
         screen = "install"
     autostart_cancelled = False
     autostart_deadline = None
@@ -1225,6 +1237,34 @@ def main():
 
     def move(index, delta, size):
         return 0 if size <= 0 else max(0, min(index + delta, size - 1))
+
+    def switch_to_running_install():
+        """Если установка уже идёт — вернуть пользователя на её экран."""
+        nonlocal screen, install_preset, install_debug
+        state = running_install_state()
+        if not state:
+            return False
+        install_preset = install_preset_from_state(state)
+        install_debug = False
+        screen = "install"
+        return True
+
+    def start_install(preset):
+        """Запустить установку или показать уже выполняющуюся."""
+        nonlocal screen, install_preset, install_debug
+        if switch_to_running_install():
+            return True
+        if _launch_pending():
+            install_preset = install_preset or preset
+            install_debug = False
+            screen = "install"
+            return True
+        install_preset = preset
+        if launch_install(preset):
+            install_debug = False
+            screen = "install"
+            return True
+        return False
 
     def write_state(countdown=None):
         """Состояние для автотестов (devlab/ui-test.sh); best-effort, не мешает UI."""
@@ -1406,10 +1446,7 @@ def main():
                 start_probe()
 
             if screen == "main" and countdown is not None and countdown <= 0:
-                install_preset = featured_preset()
-                launched = launch_install(install_preset)
-                if launched or ((load_install_state() or {}).get("running")):
-                    screen = "install"
+                start_install(featured_preset())
                 autostart_cancelled = True
                 autostart_deadline = None
 
@@ -1617,9 +1654,7 @@ def main():
                                     name += " (изменён)"
                             else:
                                 name = "Ручной выбор приложений"
-                            install_preset = {"name": name, "apps": sorted(selected)}
-                            if launch_install(install_preset):
-                                screen = "install"
+                            start_install({"name": name, "apps": sorted(selected)})
                     else:
                         selected.discard(apps_sorted[sel_sel])
                         sel_sel = min(sel_sel, len(selected))

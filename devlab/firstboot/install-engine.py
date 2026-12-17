@@ -332,6 +332,49 @@ def qm_status(vmid: int) -> str | None:
     return "unknown"
 
 
+def cleanup_failed_ct(ctid: int) -> tuple[bool, str]:
+    """Удаляет CT, созданный в рамках неудачной установки."""
+    try:
+        status = pct_status(ctid)
+        if status is None:
+            return True, ""
+        if status == "running":
+            subprocess.run(["pct", "stop", str(ctid)],
+                           capture_output=True, timeout=120)
+        result = subprocess.run(
+            ["pct", "destroy", str(ctid), "--force", "1",
+             "--destroy-unreferenced-disks", "1"],
+            capture_output=True, text=True, timeout=120,
+        )
+        if pct_status(ctid) is None:
+            return True, f"созданный CT {ctid} удалён после сбоя"
+        detail = clean_error((result.stderr or result.stdout)[-200:])
+        return False, f"не удалось удалить CT {ctid}: {detail}"
+    except Exception as exc:
+        return False, f"не удалось удалить CT {ctid}: {exc}"
+
+
+def cleanup_failed_vm(vmid: int) -> tuple[bool, str]:
+    """Удаляет VM, созданную в рамках неудачной установки."""
+    try:
+        status = qm_status(vmid)
+        if status is None:
+            return True, ""
+        if status == "running":
+            subprocess.run(["qm", "stop", str(vmid)],
+                           capture_output=True, timeout=120)
+        result = subprocess.run(
+            ["qm", "destroy", str(vmid), "--destroy-unreferenced-disks", "1"],
+            capture_output=True, text=True, timeout=120,
+        )
+        if qm_status(vmid) is None:
+            return True, f"созданная VM {vmid} удалена после сбоя"
+        detail = clean_error((result.stderr or result.stdout)[-200:])
+        return False, f"не удалось удалить VM {vmid}: {detail}"
+    except Exception as exc:
+        return False, f"не удалось удалить VM {vmid}: {exc}"
+
+
 def vm_config(vmid: int) -> str:
     try:
         return subprocess.run(["qm", "config", str(vmid)],
@@ -568,9 +611,25 @@ def read_credentials() -> dict:
     return result
 
 
+def samba_dockge_url() -> str:
+    """URL страницы стека samba в Dockge Samba-CT (если уже известен)."""
+    try:
+        containers = load_json(CONTAINERS_FILE, {})
+    except Exception:
+        containers = {}
+    info = (containers or {}).get("samba") or {}
+    url = str(info.get("url") or "").strip()
+    if url:
+        return url
+    ip = str(info.get("ip") or "").strip()
+    if ip:
+        return f"http://{ip}:5001/compose/samba"
+    return "http://<samba-ct-ip>:5001/compose/samba"
+
+
 def write_credentials(creds: dict) -> None:
     """Пишет единственный файл доступов (без дублей и служебного текста)."""
-    lines = ["Доступы Proxmox Selfhosting Edition", ""]
+    lines = ["Доступы Proxmox Samohosting Edition v 2.0", ""]
     for app in CREDENTIAL_ORDER:
         item = creds.get(app)
         if not item or not item.get("password"):
@@ -587,7 +646,14 @@ def write_credentials(creds: dict) -> None:
     lines += [
         "",
         "Для подключения SMB к PVE-хосту используйте логин и пароль из строки SMB Share.",
+        "На PVE-хосте для подключения SMB создан сервис selfhost-smb-mount.service.",
         f"Сменить логин/пароль SMB на PVE-хосте: nano {CREDENTIALS_PUBLIC_TXT}",
+        "",
+        "Чтобы изменить пароль SMB Share:",
+        f"1. Откройте Dockge Samba-CT: {samba_dockge_url()}",
+        "2. Остановите контейнер samba.",
+        "3. Измените настройки: смените пароль в command (-u \"samohosting;<пароль>\") и сохраните.",
+        "4. Запустите стек.",
     ]
     content = "\n".join(lines).rstrip() + "\n"
     ensure_credentials_dir()
@@ -2892,35 +2958,14 @@ def configure_dashy(dashy_ctid: int, containers: dict, host_ip: str,
 # --- main -------------------------------------------------------------------
 
 def sync_containers(containers: dict, catalog: dict) -> None:
-    """Подтягивает IP/URL всех известных контейнеров и находит созданные ранее."""
+    """Обновляет IP/URL известных установленных контейнеров и чистит удалённые.
+
+    Источник истины — containers.json: запись появляется только после успешного
+    окончания установки. Автопоиск по одному имени из pct/qm list убран, иначе
+    оставшийся после сбоя контейнер ошибочно считался установленным.
+    """
     app_types = {app["id"]: (app.get("type") or "ct")
                  for app in catalog.get("apps", [])}
-    known = set(app_types)
-    try:
-        listing = subprocess.run(["pct", "list"], capture_output=True,
-                                 text=True, timeout=10).stdout
-    except Exception:
-        listing = ""
-    for line in listing.splitlines()[1:]:
-        parts = line.split()
-        if len(parts) < 2 or not parts[0].isdigit():
-            continue
-        ctid, name = int(parts[0]), parts[-1]
-        if name in known and app_types.get(name) == "ct" and name not in containers:
-            containers[name] = {"ctid": ctid, "ip": None, "url": None}
-    try:
-        qmlist = subprocess.run(["qm", "list"], capture_output=True,
-                                text=True, timeout=10).stdout
-    except Exception:
-        qmlist = ""
-    for line in qmlist.splitlines()[1:]:
-        parts = line.split()
-        if len(parts) < 2 or not parts[0].isdigit():
-            continue
-        vmid, name = int(parts[0]), parts[1]
-        if name in known and app_types.get(name) == "vm" and name not in containers:
-            containers[name] = {"vmid": vmid, "ip": None, "url": None,
-                                "type": "vm"}
     for app, info in list(containers.items()):
         if not isinstance(info, dict):
             continue
@@ -2930,7 +2975,7 @@ def sync_containers(containers: dict, catalog: dict) -> None:
             if status == "running":
                 containers[app] = resolve_vm_entry(app, int(vmid))
             elif status is None and vmid:
-                # VM удалена (как и CT ниже) — запись больше не нужна.
+                # VM удалена (например, после неудачной установки) — запись не нужна.
                 del containers[app]
             continue
         ctid = info.get("ctid")
@@ -3084,8 +3129,8 @@ def main() -> int:
             with DATA_LOCK:
                 existing = dict(containers.get("samba") or {})
             ctid = existing.get("ctid")
-            running = bool(ctid) and pct_status(int(ctid)) is not None \
-                and samba_stack_running(int(ctid))
+            existed_before = bool(ctid) and pct_status(int(ctid)) is not None
+            running = existed_before and samba_stack_running(int(ctid))
             if running:
                 with DATA_LOCK:
                     ok_ip, ip_info = assign_static_ip(int(ctid), containers)
@@ -3156,6 +3201,12 @@ def main() -> int:
                        message=f"общая папка SMB: {smb_url}; {msg_m}",
                        progress=100, phase="")
             else:
+                if not existed_before:
+                    ok_clean, clean_msg = cleanup_failed_ct(ctid)
+                    if clean_msg:
+                        message += "; " + clean_msg
+                    if not ok_clean:
+                        log_engine_note("samba", clean_msg)
                 bump("failed")
                 update(app, status="failed", message=message, progress=100,
                        phase="")
@@ -3209,6 +3260,11 @@ def main() -> int:
                 bump("ok")
                 update(app, status="ok", message=message, progress=100, phase="")
             else:
+                ok_clean, clean_msg = cleanup_failed_vm(int(vmid))
+                if clean_msg:
+                    message += "; " + clean_msg
+                if not ok_clean:
+                    log_engine_note(app, clean_msg)
                 bump("failed")
                 update(app, status="failed", message=message, progress=100,
                        phase="")
@@ -3310,6 +3366,11 @@ def main() -> int:
             bump("ok")
             update(app, status="ok", message=message, progress=100, phase="")
         else:
+            ok_clean, clean_msg = cleanup_failed_ct(ctid)
+            if clean_msg:
+                message += "; " + clean_msg
+            if not ok_clean:
+                log_engine_note(app, clean_msg)
             bump("failed")
             update(app, status="failed", message=message, progress=100, phase="")
         set_current(app, False)
@@ -3318,15 +3379,35 @@ def main() -> int:
         try:
             process_app(app)
         except Exception as exc:  # поток не должен ронять движок
-            extra = ""
             try:
                 LOG_DIR.mkdir(parents=True, exist_ok=True)
                 with (LOG_DIR / "engine-errors.log").open("a", encoding="utf-8") as log:
                     log.write(f"{now()} {app}: {exc!r}\n")
             except OSError:
                 pass
+            clean_note = ""
+            try:
+                with DATA_LOCK:
+                    known = app in containers
+                with STATE_LOCK:
+                    item = next((a for a in state.get("apps", [])
+                                 if a.get("id") == app), {})
+                if not known:
+                    ctid_bad = item.get("ctid")
+                    if ctid_bad and pct_status(int(ctid_bad)) is not None:
+                        _, clean_msg = cleanup_failed_ct(int(ctid_bad))
+                        if clean_msg:
+                            clean_note = "; " + clean_msg
+                    vmid_bad = item.get("vmid")
+                    if vmid_bad and qm_status(int(vmid_bad)) is not None:
+                        _, clean_msg = cleanup_failed_vm(int(vmid_bad))
+                        if clean_msg:
+                            clean_note = "; " + clean_msg
+            except Exception:
+                pass
             bump("failed")
-            update(app, status="failed", message=f"внутренняя ошибка: {exc}"[:120],
+            update(app, status="failed",
+                   message=(f"внутренняя ошибка: {exc}"[:120] + clean_note),
                    progress=100, phase="")
 
     from concurrent.futures import ThreadPoolExecutor
