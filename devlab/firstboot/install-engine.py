@@ -1222,7 +1222,9 @@ def run_base_container(app: str, ctid: int, res: dict, ref: str,
                 # TUI (иначе upstream stty sane сбрасывает cbreak curses).
                 result = subprocess.run(
                     ["bash", "-c",
-                     f'curl -fsSL {script} -o /tmp/selfhost-base-{app}.sh && '
+                     f'rm -f /tmp/selfhost-base-{app}.sh; '
+                     f'curl -fsSL --retry 3 --connect-timeout 10 --max-time 120 '
+                     f'{script} -o /tmp/selfhost-base-{app}.sh && '
                      f'bash /tmp/selfhost-base-{app}.sh default'],
                     input="y\ny\ny\n", text=True,
                     env=env, stdout=log, stderr=subprocess.STDOUT,
@@ -1253,6 +1255,14 @@ def run_base_container(app: str, ctid: int, res: dict, ref: str,
     return False, "ошибка базового LXC: " + clean_error(tail)
 
 
+ADDON_TRANSIENT_MARKERS = (
+    "curl: (35)", "curl: (28)", "curl: (6)", "curl: (7)", "curl: (56)",
+    "tls connect error", "unexpected eof", "connection timed out",
+    "temporary failure", "could not resolve", "failed to connect",
+    "operation timed out", "ssl routines",
+)
+
+
 def run_addon(app: str, ctid: int, ref: str, log_path: Path,
               progress_cb=None) -> tuple[bool, str]:
     url = f"{RAW_BASE}/{ref}/tools/addon/{app}.sh"
@@ -1262,25 +1272,79 @@ def run_addon(app: str, ctid: int, ref: str, log_path: Path,
     proxy_env(env)
     if PROXY_ENV_URL:
         configure_docker_proxy(ctid, restart=True)
+    result = None
+    attempts = 0
     with log_path.open("a", encoding="utf-8") as log:
-        log.write(f"\n# {now()} addon {url}\n")
-        log.flush()
-        try:
-            result = subprocess.run(
-                ["pct", "exec", str(ctid), "--", "bash", "-c",
-                 f'for i in 1 2 3 4; do curl -fsSL --retry 2 --max-time 30 {url} '
-                 f'-o /tmp/addon.sh && break; sleep 3; done; bash /tmp/addon.sh'],
-                input="y\ny\n", text=True, stdout=log, stderr=subprocess.STDOUT,
-                timeout=INSTALL_TIMEOUT, env=env,
+        for attempt in range(1, 4):
+            attempts = attempt
+            offset = log_path.stat().st_size
+            log.write(f"\n# {now()} addon {url} (попытка {attempt}/3)\n")
+            log.flush()
+            cmd = (
+                "rm -f /tmp/addon.sh; "
+                f"for i in 1 2 3; do curl -fsSL --retry 2 --connect-timeout 10 "
+                f"--max-time 90 {url} -o /tmp/addon.sh && break; sleep 3; done; "
+                "[ -s /tmp/addon.sh ] || exit 75; bash /tmp/addon.sh"
             )
-        except subprocess.TimeoutExpired:
-            log.write("\n# таймаут установки addon\n")
-            return False, "таймаут установки addon"
+            try:
+                result = subprocess.run(
+                    ["pct", "exec", str(ctid), "--", "bash", "-c", cmd],
+                    input="y\ny\n", text=True, stdout=log,
+                    stderr=subprocess.STDOUT, timeout=INSTALL_TIMEOUT, env=env,
+                )
+            except subprocess.TimeoutExpired:
+                log.write("\n# таймаут установки addon\n")
+                log.flush()
+                return False, "таймаут установки addon"
+            log.flush()
+            if result.returncode == 0:
+                break
+            segment = ""
+            try:
+                with log_path.open("r", encoding="utf-8", errors="replace") as fh:
+                    fh.seek(offset)
+                    segment = fh.read()[-12000:].lower()
+            except OSError:
+                pass
+            transient = any(marker in segment
+                            for marker in ADDON_TRANSIENT_MARKERS)
+            if attempt < 3 and transient:
+                log.write(f"\n# сетевая ошибка addon (попытка {attempt}/3), "
+                          "повтор через 5 с\n")
+                log.flush()
+                time.sleep(5)
+                continue
+            break
+
+    if result is None:
+        return False, "addon не запустился"
     if result.returncode != 0:
-        if env.get("HTTP_PROXY"):
-            cleanup_proxy_in_container(ctid)
-        tail = log_path.read_text(errors="replace")[-4000:]
-        return False, "ошибка addon: " + clean_error(tail)
+        # Иногда скрипт возвращает ошибку после того, как сервис уже поднялся.
+        # Проверяем фактический порт, чтобы не записать ложный статус failed.
+        probe_code = "000"
+        ip = container_ip(ctid)
+        port = APP_PORTS.get(app)
+        if ip and port:
+            for _ in range(8):
+                probe = subprocess.run(
+                    ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+                     "--max-time", "3", f"http://{ip}:{port}/"],
+                    capture_output=True, text=True,
+                )
+                probe_code = probe.stdout.strip() or "000"
+                if probe_code not in ("", "000"):
+                    break
+                time.sleep(2)
+        if probe_code not in ("", "000"):
+            with log_path.open("a", encoding="utf-8") as log:
+                log.write(f"\n# addon завершился с кодом {result.returncode}, "
+                          f"но сервис отвечает HTTP {probe_code}; "
+                          "считаем установленным\n")
+        else:
+            if env.get("HTTP_PROXY"):
+                cleanup_proxy_in_container(ctid)
+            tail = log_path.read_text(errors="replace")[-4000:]
+            return False, f"ошибка addon (попыток: {attempts}): " + clean_error(tail)
 
     def wait_port(timeout_s: int = 60) -> str:
         ip = container_ip(ctid)
@@ -2191,7 +2255,9 @@ def run_install(app_id: str, ctid: int, res: dict, ref: str, log_path: Path,
             try:
                 result = subprocess.run(
                     ["bash", "-c",
-                     f'curl -fsSL {script} -o /tmp/selfhost-{app_id}.sh && '
+                     f'rm -f /tmp/selfhost-{app_id}.sh; '
+                     f'curl -fsSL --retry 3 --connect-timeout 10 --max-time 120 '
+                     f'{script} -o /tmp/selfhost-{app_id}.sh && '
                      f'bash /tmp/selfhost-{app_id}.sh default'],
                     input="y\ny\ny\n", text=True,
                     env=env, stdout=log, stderr=subprocess.STDOUT,
@@ -2267,7 +2333,9 @@ def run_vm_install(app_id: str, vmid: int, res: dict, ref: str,
             try:
                 result = subprocess.run(
                     ["bash", "-c",
-                     f'curl -fsSL {script} -o /tmp/selfhost-{app_id}.sh && '
+                     f'rm -f /tmp/selfhost-{app_id}.sh; '
+                     f'curl -fsSL --retry 3 --connect-timeout 10 --max-time 120 '
+                     f'{script} -o /tmp/selfhost-{app_id}.sh && '
                      f'bash /tmp/selfhost-{app_id}.sh default'],
                     input="y\ny\ny\n", text=True,
                     env=env, stdout=log, stderr=subprocess.STDOUT,
