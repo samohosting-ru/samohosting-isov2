@@ -55,6 +55,8 @@ DASHBOARD_CONF_URL = os.environ.get(
 DASHBOARD_APPS = {"dashy", "homepage", "homarr"}
 APP_PORTS = {
     "alpine-nextcloud": 443,
+    "linkwarden": 3000,
+    "npmplus": 81,
     "adguard": 3000,
     "uptimekuma": 3001,
     "jellyfin": 8096,
@@ -79,6 +81,7 @@ APP_PORTS = {
 }
 APP_SCHEMES = {
     "alpine-nextcloud": "https",
+    "npmplus": "https",
     "unifi-os-server-vm": "https",
     "nextcloud-vm": "https",
     "owncloud-vm": "https",
@@ -1083,6 +1086,29 @@ def app_resources(catalog: dict, app_id: str) -> dict:
             }
     return {"cores": 2, "ram": 1024, "disk": 8, "type": "ct",
             "os": "debian", "os_version": "13"}
+
+
+def host_timezone() -> str:
+    for path in ("/etc/timezone",):
+        try:
+            value = Path(path).read_text(encoding="utf-8").strip()
+            if value:
+                return value
+        except OSError:
+            pass
+    return os.environ.get("TZ", "").strip() or "Europe/Moscow"
+
+
+def app_extra_env(app_id: str) -> dict:
+    """Ответы на интерактивные вопросы конкретных upstream-скриптов."""
+    if app_id == "npmplus":
+        return {
+            "var_npmplus_tz": host_timezone(),
+            "var_npmplus_acme_email": "admin@local.com",
+        }
+    if app_id == "linkwarden":
+        return {"var_linkwarden_adminer": "no"}
+    return {}
 
 
 def http_probe(url: str) -> bool:
@@ -2277,6 +2303,7 @@ def run_install(app_id: str, ctid: int, res: dict, ref: str, log_path: Path,
         "COMMUNITY_SCRIPTS_CORE_URL": CORE_URL,
         "TERM": "xterm",
     })
+    env.update(app_extra_env(app_id))
     proxy_env(env)
 
     stop = threading.Event()

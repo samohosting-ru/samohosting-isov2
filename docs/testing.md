@@ -12,6 +12,51 @@
 | **L2. План** | что именно будет поставлено: состав, ресурсы, вердикты | хост/VM | частично (расчёт есть, плана-файла нет) |
 | **L3. Установка** | реальное создание LXC/VM и установка приложений | VM 900 | работает (8/8, ~9 мин) |
 | **L4. ISO** | сборка образа и установка с нуля | VM 900 | работает (`run.sh --force`) |
+| **E2E-набор** | базовый комплект → базовый пресет → пакетный прогон приложений | VM 900 | `devlab/e2e-suite.sh` / `app-sweep.sh` |
+
+### 1.1 Автоматический E2E без участия AI
+
+Для повторяемых прогонов (в т.ч. после обновления каталога/пресетов) есть скрипты,
+которые пишут логи и машинночитаемые результаты в `devlab/out/`:
+
+```bash
+# 1) Базовый комплект: собрать ISO, поставить PVE с нуля, firstboot/TUI, 12 ассертов
+bash devlab/e2e-suite.sh --stage base        # = devlab/run.sh --force (удаляет VM 900!)
+
+# 2) Базовый пресет: дождаться автоустановки samohosting-home и проверить состав,
+#    контейнеры, HTTP-ссылки, SMB/CIFS, credentials, nextExplorer
+bash devlab/e2e-preset.sh                    # отчёт: devlab/out/preset-e2e.json/.log
+
+# 3) Пакетный прогон приложений (CT; с --include-vms — и VM):
+#    ставит батчами через движок, проверяет статус/HTTP, чистит тестовые CT/VM,
+#    пишет каждую строку результата и лог батча; --resume пропускает уже успешные.
+bash devlab/app-sweep.sh --deploy --group network --batch-size 3 --timeout 600
+bash devlab/app-sweep.sh --deploy --all --batch-size 3 --timeout 900 --resume
+
+# всё подряд (для полного ночного/ручного прогона)
+bash devlab/e2e-suite.sh --stage all
+```
+
+Артефакты:
+- `devlab/out/app-sweep-results.jsonl` — по строке на приложение: `app`, `status`, `ok`,
+  `ctid/vmid`, `actual`, `url`, `http_code`, `message`, `log_tail`, время батча;
+- `devlab/out/app-sweep-batch-N.log` — вывод движка по батчу;
+- `devlab/out/preset-e2e.json` — чек-лист базового пресета;
+- `devlab/out/evidence.json` — чек-лист установки PVE из ISO.
+
+Перед полным пакетным прогоном VM 900 должна быть в рабочем состоянии
+(после `run.sh --force` или `reset.sh`); скрипт не трогает уже установленные
+приложения из `containers.json`, тестовые CT/VM удаляет после каждого батча.
+
+Первый пакетный прогон (2026-12-18, VM 900) — 22 приложения из всех групп и
+нескольких ОС, 22/22 успешно после двух исправлений:
+`alpine-cinny`, `alpine-redlib`, `memos`, `adguard`, `pihole`, `caddy`, `blocky`,
+`beszel`, `actualbudget`, `navidrome`, `gatus`, `homepage`, `syncthing`,
+`transmission`, `npmplus`, `forgejo`, `searxng`, `stirling-pdf`, `linkwarden`,
+`lychee`, `drawio`, `mikrotik-routeros`. По ходу найдено и исправлено:
+`npmplus` требовал интерактивный TZ (теперь передаётся `var_npmplus_tz`);
+`linkwarden` дольше 10 минут собирается (таймаут батча увеличен до 1800 с);
+для `linkwarden`/`npmplus` добавлены корректные порты/схема URL дашборда.
 
 ## 2. L1: автотест интерфейса
 

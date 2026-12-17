@@ -18,7 +18,8 @@
 │   └── snapshot/           # сгенерированный catalog.json (руками не править)
 ├── devlab/
 │   ├── firstboot/          # шаблон хука, wizard-tui.py, install-engine.py, disk-picker.sh
-│   ├── *.sh                # preflight, build-iso, build-dist, run, reset, push, assert…
+│   ├── *.sh                # preflight, build-iso, build-dist, run, reset, push, assert,
+│   │                       #   e2e-suite, e2e-preset, app-sweep
 │   ├── render-answer.py    # build.toml → answer.toml
 │   ├── patch-initrd.py     # патч /init в initrd: обёртка выбора диска
 │   ├── render-hook.py      # build.toml → хук с URL, TUI, движком и каталогом
