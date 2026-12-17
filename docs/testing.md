@@ -105,8 +105,13 @@ APT-кэшером тот же прогон занимал ~8 мин; кэшер
 
 Samba и Dockge — **два разных контейнера**: CT203 `dockge-addon` и CT204
 `samba-addon` (внутри `docker ps`: `dockge-dockge-1` + `samba`, healthy;
-`/opt/stacks/samba/compose.yaml`). `/mnt/smb_share` смонтирован в CT200 (Jellyfin),
-CT202–CT206; qBittorrent пишет загрузки в `/mnt/smb_share`; дашборд — 88 ссылок: SAMBA →
+`/opt/stacks/samba/compose.yaml`). Данные шары лежат в CT204 на `local-lvm`
+(`/srv/smb_share`, том 32G), на хосте `/mnt/smb_share` — CIFS-монт
+`//192.168.1.205/smb_share` (`selfhost-smb-mount.service`), а в CT200/202–CT206
+этот путь приходит через bind-пропагацию и внутри CT выглядит как `cifs`.
+У nextExplorer дополнительно есть локальная папка
+`/mnt/nextExplorer_CT_local_folder` (volume приложения в CT205).
+qBittorrent пишет загрузки в `/mnt/smb_share`; дашборд — 88 ссылок: SAMBA →
 `http://192.168.1.205:5001/compose/samba` (Dockge Samba-CT), «SMB Share (сеть)» →
 `smb://192.168.1.205/smb_share`, «Пароли и доступы» →
 `/open/credentials/credentials.txt` (nextExplorer); Uptime Kuma — 9 мониторов.

@@ -33,8 +33,8 @@
 http://<nextexplorer-ip>:3000/open/credentials/credentials.txt
 ```
 
-Формат файла — только заголовок и строки с доступами, без служебных
-комментариев и дублей:
+Формат файла — заголовок, строки с доступами без дублей и короткая подсказка
+про SMB на PVE-хосте:
 
 ```
 Доступы Proxmox Selfhosting Edition
@@ -42,6 +42,9 @@ http://<nextexplorer-ip>:3000/open/credentials/credentials.txt
 qBittorrent: логин admin / пароль …  [http://…:8090]
 Uptime Kuma: логин admin / пароль …  [http://…:3001]
 SMB Share: пользователь samohosting / пароль …  [smb://…/smb_share]
+
+Для подключения SMB к PVE-хосту используйте логин и пароль из строки SMB Share.
+Сменить логин/пароль SMB на PVE-хосте: nano /mnt/credentials/credentials.txt
 ```
 
 Копий в `/root` и отдельного JSON-файла нет — движок сам читает и пишет этот
@@ -53,8 +56,9 @@ SMB Share: пользователь samohosting / пароль …  [smb://…/s
 - qBittorrent: пароль перечитывается из `/root/qbittorrent.creds` контейнера.
 - Samba и Uptime Kuma: пароли берутся из уже записанных строк файла (если сервис
   уже настроен, они не перегенерируются).
-- Лишние строки/приложения в файле не появляются — движок перезаписывает файл
-  только тремя разделами (`qBittorrent`, `Uptime Kuma`, `SMB Share`). Если контейнер
+- Лишние приложения в файле не появляются — движок перезаписывает файл
+  тремя разделами (`qBittorrent`, `Uptime Kuma`, `SMB Share`) и подсказкой про
+  `nano /mnt/credentials/credentials.txt`. Если контейнер
   приложения удалён, его строка убирается при следующем запуске движка (включая
   удалённую Uptime Kuma; ошибки при этом нет — мониторинг и виджет просто пропускаются).
 
@@ -64,7 +68,7 @@ SMB Share: пользователь samohosting / пароль …  [smb://…/s
 ## 4. Проверено
 
 Чистый прогон базового пресета (8 приложений без Immich): в единственном файле
-`/mnt/credentials/credentials.txt` ровно три строки — qBittorrent, Uptime Kuma,
-SMB Share; вход qBittorrent (204) и Samba (`smbclient`) подтверждён; Uptime Kuma
+`/mnt/credentials/credentials.txt` ровно три строки доступов — qBittorrent, Uptime Kuma,
+SMB Share — и подсказка про `nano /mnt/credentials/credentials.txt`; вход qBittorrent (204) и Samba (`smbclient`) подтверждён; Uptime Kuma
 с мониторами; при этом Jellyfin показывает мастер первого запуска, nextExplorer —
 `requiresSetup=true`, Dockge — пустую таблицу пользователей, Runtipi — регистрацию.

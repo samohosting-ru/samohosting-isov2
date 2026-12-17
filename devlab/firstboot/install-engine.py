@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -211,11 +212,22 @@ DOMAIN_FILE = "/etc/samohosting_installer/domain"
 CREDENTIALS_HOST_DIR = Path("/mnt/credentials")
 CREDENTIALS_PUBLIC_TXT = CREDENTIALS_HOST_DIR / "credentials.txt"
 SHARE_HOST_PATH = "/mnt/smb_share"
+SHARE_CT_PATH = "/srv/smb_share"              # том Samba-CT на local-lvm (данные шары)
+# nextExplorer сам показывает все реальные каталоги внутри VOLUME_ROOT=/mnt:
+# достаточно создать папку в /mnt CT, без bind/сервисов/симлинков.
+NEXTEXPLORER_LOCAL_NAME = "nextExplorer_CT_local_folder"
+NEXTEXPLORER_LOCAL_FOLDER = f"/mnt/{NEXTEXPLORER_LOCAL_NAME}"
+SHARE_VOLUME_GB = int(os.environ.get("SELFHOST_SHARE_VOLUME_GB", "32"))
 SHARE_APPS = {"runtipi", "dockge", "jellyfin", "qbittorrent",
-              "nextexplorer", "samba"}
+              "nextexplorer"}
 SAMBA_STACK_DIR = "/opt/stacks/samba"          # DOCKGE_STACKS_DIR в addon-контейнере
 DOCKGE_STACKS_DIR = "/opt/stacks"              # то же для Dockge-CT (conf2 → /compose/<stack>)
 SAMBA_IMAGE = "dockerhub.timeweb.cloud/dperson/samba"
+SMB_HOST_CREDS = "/etc/samohosting_installer/smb-share.credentials"
+SMB_MOUNT_SCRIPT = "/usr/local/sbin/selfhost-smb-mount.sh"
+SMB_MOUNT_UNIT = "/etc/systemd/system/selfhost-smb-mount.service"
+SMB_MOUNT_LOG = "/var/log/selfhost-smb-mount.log"
+SAMBA_STACK_SCRIPT_CT = "/usr/local/sbin/selfhost-samba-stack-up.sh"
 INSTALL_TIMEOUT = int(os.environ.get("SELFHOST_INSTALL_TIMEOUT", "1800"))
 STATE_LOCK = threading.RLock()
 DATA_LOCK = threading.RLock()
@@ -433,11 +445,46 @@ def used_ids(containers: dict, reserved: set[int] | None = None) -> set[int]:
 
 
 def ensure_share_dir() -> None:
+    """Каталог-точка монтирования на хосте; данные лежат в Samba-CT по CIFS."""
     path = Path(SHARE_HOST_PATH)
     path.mkdir(parents=True, exist_ok=True)
-    # 0777 — чтобы писали qBittorrent, Dockge/Samba и nextExplorer
-    # (у каждого свой uid внутри LXC).
-    os.chmod(path, 0o777)
+    try:
+        # 0777 — чтобы писали qBittorrent, Dockge/Samba и nextExplorer
+        # (у каждого свой uid внутри LXC). На смонтированном CIFS это no-op.
+        os.chmod(path, 0o777)
+    except OSError:
+        pass
+
+
+def write_host_file(path: str, content: str, mode: int = 0o644) -> None:
+    """Атомарно пишет файл на хосте (движок — единственный, кто меняет хост)."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(content, encoding="utf-8")
+    os.chmod(tmp, mode)
+    os.replace(tmp, target)
+
+
+def write_ct_file(ctid: int, path: str, content: str,
+                  mode: int = 0o644) -> tuple[bool, str]:
+    """Записывает файл внутрь CT через pct exec (идемпотентно)."""
+    current = subprocess.run(
+        ["pct", "exec", str(ctid), "--", "cat", path],
+        capture_output=True, text=True,
+    )
+    if current.returncode == 0 and current.stdout == content:
+        pct_exec(ctid, "chmod", f"{mode:o}", path, timeout=10)
+        return True, "без изменений"
+    pct_exec(ctid, "mkdir", "-p", str(Path(path).parent), timeout=15)
+    write = subprocess.run(
+        ["pct", "exec", str(ctid), "--", "sh", "-c", f"cat > {path}"],
+        input=content, text=True, capture_output=True,
+    )
+    if write.returncode != 0:
+        return False, clean_error((write.stderr or write.stdout)[-300:])
+    pct_exec(ctid, "chmod", f"{mode:o}", path, timeout=10)
+    return True, "записан"
 
 
 def mount_bind(ctid: int, host_path: str, target: str) -> tuple[bool, str]:
@@ -464,7 +511,7 @@ def mount_bind(ctid: int, host_path: str, target: str) -> tuple[bool, str]:
 
 
 def mount_share(ctid: int, target: str = SHARE_HOST_PATH) -> tuple[bool, str]:
-    """Пробрасывает /mnt/smb_share хоста в контейнер."""
+    """Пробрасывает /mnt/smb_share хоста (CIFS-монт из Samba-CT) в контейнер."""
     ensure_share_dir()
     return mount_bind(ctid, SHARE_HOST_PATH, target)
 
@@ -537,6 +584,11 @@ def write_credentials(creds: dict) -> None:
         if item.get("url"):
             line += f"  [{item['url']}]"
         lines.append(line)
+    lines += [
+        "",
+        "Для подключения SMB к PVE-хосту используйте логин и пароль из строки SMB Share.",
+        f"Сменить логин/пароль SMB на PVE-хосте: nano {CREDENTIALS_PUBLIC_TXT}",
+    ]
     content = "\n".join(lines).rstrip() + "\n"
     ensure_credentials_dir()
     tmp = CREDENTIALS_PUBLIC_TXT.with_suffix(".tmp")
@@ -798,6 +850,15 @@ def log_network(app: str, ctid: int, ok: bool, info: str) -> None:
         with (LOG_DIR / "network.log").open("a", encoding="utf-8") as log:
             status = "static" if ok else "dhcp"
             log.write(f"{now()} {app} CT{ctid} {status}: {info}\n")
+    except OSError:
+        pass
+
+
+def log_engine_note(name: str, message: str) -> None:
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        with (LOG_DIR / f"{name}.log").open("a", encoding="utf-8") as log:
+            log.write(f"{now()} {message}\n")
     except OSError:
         pass
 
@@ -1450,6 +1511,244 @@ def proxy_env(env: dict) -> None:
         env["no_proxy"] = NO_PROXY_HOSTS
 
 
+SAMBA_STACK_UP_SCRIPT = r"""#!/bin/bash
+# Держит стек Samba запущенным: старт при загрузке CT, ретраи и восстановление
+# после docker compose down / docker stop samba. Не блокирует старт CT.
+set -u
+STACK_DIR=/opt/stacks/samba
+cd "$STACK_DIR" || exit 1
+state=""
+while :; do
+  if docker inspect -f '{{.State.Running}}' samba 2>/dev/null | grep -qx true; then
+    [ "$state" = up ] || echo "$(date -Is) стек Samba запущен"
+    state=up
+    sleep 15
+    continue
+  fi
+  if timeout 180 docker compose up -d --quiet-pull >/dev/null 2>&1; then
+    echo "$(date -Is) стек Samba поднят"
+    state=up
+    sleep 10
+  else
+    [ "$state" = down ] || echo "$(date -Is) стек Samba недоступен, повтор"
+    state=down
+    sleep 5
+  fi
+done
+"""
+
+SAMBA_STACK_UNIT = """[Unit]
+Description=Proxmox Selfhosting Edition - SMB Share stack (Docker Compose)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/selfhost-samba-stack-up.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+SMB_MOUNT_UP_SCRIPT = r"""#!/bin/bash
+# Монтирует SMB-шару из Samba-CT в /mnt/smb_share на хосте и держит её живой.
+# При недоступности Samba-CT контейнеры продолжают работать: точка остаётся
+# пустым каталогом, а сервис повторяет попытку в фоне.
+set -u
+TARGET=/mnt/smb_share
+SOURCE="__SOURCE__"
+CREDS=/etc/samohosting_installer/smb-share.credentials
+LOG=/var/log/selfhost-smb-mount.log
+OPTS="credentials=$CREDS,vers=3.0,uid=0,gid=0,file_mode=0777,dir_mode=0777,soft,iocharset=utf8"
+mkdir -p "$TARGET"
+log() { echo "$(date -Is) $*" >>"$LOG"; }
+state=""
+while :; do
+  fstype="$(findmnt -n -o FSTYPE --mountpoint "$TARGET" 2>/dev/null || true)"
+  if [ "$fstype" = "cifs" ]; then
+    if timeout 5 ls "$TARGET" >/dev/null 2>&1; then
+      [ "$state" = up ] || log "смонтировано $SOURCE -> $TARGET"
+      state=up
+      sleep 15
+      continue
+    fi
+    [ "$state" = down ] || log "CIFS-монт устарел, перемонтирую"
+    umount -l "$TARGET" 2>/dev/null || true
+  fi
+  if [ -r "$CREDS" ]; then
+    err="$(timeout 12 mount -t cifs "$SOURCE" "$TARGET" -o "$OPTS" 2>&1)"
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+      log "смонтировано $SOURCE -> $TARGET"
+      state=up
+      sleep 15
+      continue
+    fi
+    [ "$state" = down ] || log "Samba недоступна, повтор: $err"
+  else
+    [ "$state" = down ] || log "нет файла учётных данных $CREDS"
+  fi
+  state=down
+  sleep 5
+done
+"""
+
+SMB_MOUNT_UNIT_TMPL = """[Unit]
+Description=Proxmox Selfhosting Edition - SMB Share mount (/mnt/smb_share)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/selfhost-smb-mount.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def ensure_samba_volume(ctid: int) -> tuple[bool, str]:
+    """Том данных SMB-шары внутри Samba-CT (local-lvm), не на корне PVE."""
+    config = subprocess.run(
+        ["pct", "config", str(ctid)], capture_output=True, text=True,
+    ).stdout
+    has_volume = False
+    for row in config.splitlines():
+        if not re.match(r"^mp\d+:", row):
+            continue
+        fields = row.split(":", 1)[1].strip().split(",")
+        volume = fields[0].strip()
+        options = dict(part.split("=", 1) for part in fields[1:] if "=" in part)
+        if (volume.startswith("local-lvm:")
+                and options.get("mp") == SHARE_CT_PATH):
+            has_volume = True
+            break
+    if has_volume:
+        if pct_status(ctid) is not None:
+            mounted = pct_exec(
+                ctid, "sh", "-c",
+                f"grep -qs ' {SHARE_CT_PATH} ' /proc/mounts && echo mounted",
+                timeout=10,
+            ).strip()
+            if mounted == "mounted":
+                pct_exec(ctid, "chmod", "0777", SHARE_CT_PATH, timeout=10)
+        return True, f"том {SHARE_CT_PATH} уже подключён"
+    used = {int(match.group(1))
+            for match in re.finditer(r"^mp(\d+):", config, re.M)}
+    index = 0
+    while index in used:
+        index += 1
+    result = subprocess.run(
+        ["pct", "set", str(ctid), f"-mp{index}",
+         f"local-lvm:{SHARE_VOLUME_GB},mp={SHARE_CT_PATH}"],
+        capture_output=True, text=True, timeout=180,
+    )
+    if result.returncode != 0:
+        return False, ("не удалось выделить том SMB на local-lvm: "
+                       + clean_error((result.stderr or result.stdout)[-300:]))
+    mounted = pct_exec(
+        ctid, "sh", "-c",
+        f"grep -qs ' {SHARE_CT_PATH} ' /proc/mounts && echo mounted",
+        timeout=10,
+    ).strip()
+    if mounted != "mounted" and pct_status(ctid) is not None:
+        subprocess.run(["pct", "stop", str(ctid)], capture_output=True,
+                       timeout=120)
+        subprocess.run(["pct", "start", str(ctid)], capture_output=True,
+                       timeout=120)
+        for _ in range(20):
+            mounted = pct_exec(
+                ctid, "sh", "-c",
+                f"grep -qs ' {SHARE_CT_PATH} ' /proc/mounts && echo mounted",
+                timeout=10,
+            ).strip()
+            if mounted == "mounted":
+                break
+            time.sleep(1)
+    if mounted != "mounted":
+        return False, f"том {SHARE_CT_PATH} создан, но не смонтирован в CT {ctid}"
+    pct_exec(ctid, "chmod", "0777", SHARE_CT_PATH, timeout=10)
+    return True, f"том {SHARE_CT_PATH} ({SHARE_VOLUME_GB}G, local-lvm) создан"
+
+
+def ensure_samba_service(ctid: int) -> tuple[bool, str]:
+    """Автозапуск/ретраи стека Samba внутри Samba-CT через systemd."""
+    ok, message = write_ct_file(ctid, SAMBA_STACK_SCRIPT_CT,
+                                SAMBA_STACK_UP_SCRIPT, 0o755)
+    if not ok:
+        return False, "скрипт сервиса Samba: " + message
+    ok, message = write_ct_file(ctid, "/etc/systemd/system/selfhost-samba-stack.service",
+                                SAMBA_STACK_UNIT, 0o644)
+    if not ok:
+        return False, "unit сервиса Samba: " + message
+    pct_exec(ctid, "systemctl", "daemon-reload", timeout=30)
+    pct_exec(ctid, "systemctl", "enable", "selfhost-samba-stack.service",
+             timeout=30)
+    pct_exec(ctid, "systemctl", "restart", "selfhost-samba-stack.service",
+             timeout=30)
+    return True, "сервис selfhost-samba-stack активен"
+
+
+def ensure_host_smb_mount(samba_ip: str, password: str) -> tuple[bool, str]:
+    """Настраивает CIFS-монт SMB-шары на хосте в /mnt/smb_share + retry-сервис."""
+    if not re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", samba_ip or ""):
+        return False, f"некорректный IP Samba-CT: {samba_ip!r}"
+    if not (shutil.which("mount.cifs") or os.path.exists("/usr/sbin/mount.cifs")):
+        try:
+            subprocess.run(["apt-get", "update", "-qq"], capture_output=True,
+                           timeout=300)
+            subprocess.run(["apt-get", "install", "-y", "-qq", "cifs-utils"],
+                           capture_output=True, timeout=300)
+        except Exception:
+            pass
+        if not (shutil.which("mount.cifs") or os.path.exists("/usr/sbin/mount.cifs")):
+            return False, "на хосте нет mount.cifs (cifs-utils)"
+    try:
+        write_host_file(SMB_HOST_CREDS,
+                        f"username=samohosting\npassword={password}\n", 0o600)
+        source = f"//{samba_ip}/smb_share"
+        write_host_file(SMB_MOUNT_SCRIPT,
+                        SMB_MOUNT_UP_SCRIPT.replace("__SOURCE__", source), 0o755)
+        write_host_file(SMB_MOUNT_UNIT, SMB_MOUNT_UNIT_TMPL, 0o644)
+        subprocess.run(["systemctl", "daemon-reload"], capture_output=True,
+                       timeout=60)
+        subprocess.run(["systemctl", "enable", "selfhost-smb-mount.service"],
+                       capture_output=True, timeout=60)
+        subprocess.run(["systemctl", "restart", "selfhost-smb-mount.service"],
+                       capture_output=True, timeout=60)
+    except Exception as exc:
+        return False, f"настройка CIFS-монта хоста: {exc}"
+    for _ in range(15):
+        fstype = subprocess.run(
+            ["findmnt", "-n", "-o", "FSTYPE", "--mountpoint", SHARE_HOST_PATH],
+            capture_output=True, text=True,
+        ).stdout.strip()
+        if fstype == "cifs":
+            return True, f"CIFS-монт {source} активен"
+        time.sleep(1)
+    return True, (f"сервис CIFS-монта запущен, {source} подключится в фоне")
+
+
+def ensure_nextexplorer_local_folder(ctid: int) -> tuple[bool, str]:
+    """Создаёт локальную папку CT в /mnt — nextExplorer сам покажет её как volume."""
+    pct_exec(ctid, "mkdir", "-p", NEXTEXPLORER_LOCAL_FOLDER, timeout=15)
+    pct_exec(ctid, "chown", "explorer:explorer",
+             NEXTEXPLORER_LOCAL_FOLDER, timeout=15)
+    pct_exec(ctid, "chmod", "755", NEXTEXPLORER_LOCAL_FOLDER, timeout=15)
+    ok = pct_exec(
+        ctid, "sh", "-c",
+        f"test -d {NEXTEXPLORER_LOCAL_FOLDER} && echo yes",
+        timeout=10,
+    ).strip() == "yes"
+    if not ok:
+        return False, f"папка {NEXTEXPLORER_LOCAL_FOLDER} не создалась"
+    return True, f"локальная папка {NEXTEXPLORER_LOCAL_NAME} в /mnt CT"
+
+
 def samba_stack_running(ctid: int) -> bool:
     out = pct_exec(ctid, "docker", "inspect", "-f", "{{.State.Running}}",
                    "samba", timeout=15)
@@ -1457,7 +1756,7 @@ def samba_stack_running(ctid: int) -> bool:
 
 
 def samba_compose(password: str) -> str:
-    return f"""# SMB-папка samohosting: общий каталог /mnt/smb_share на хосте.
+    return f"""# SMB-папка samohosting: данные в томе Samba-CT {SHARE_CT_PATH} (local-lvm).
 # Доступ только пользователю samohosting по логину и паролю.
 # Гостевой доступ отключён: в строке command ниже поле guest=no
 # (-s "имя;путь;browse;readonly;guest;...").
@@ -1465,13 +1764,13 @@ def samba_compose(password: str) -> str:
 # и замените "smb_share;/share;yes;no;no" на "smb_share;/share;yes;no;yes".
 services:
   samba:
-    restart: unless-stopped
+    restart: always
     container_name: samba
     ports:
       - "139:139"
       - "445:445"
     volumes:
-      - /mnt/smb_share:/share
+      - {SHARE_CT_PATH}:/share
     image: {SAMBA_IMAGE}
     command: -g "force user = root" -u "samohosting;{password}" -s "smb_share;/share;yes;no;no"
 """
@@ -1571,10 +1870,10 @@ def install_samba(ctid: int, containers: dict, catalog: dict, ref: str,
                 return False, "SMB: " + message
 
     if progress_cb:
-        progress_cb(55, "монтирование общей папки")
-    ok, message = mount_share(ctid)
+        progress_cb(55, "том данных Samba (local-lvm)")
+    ok, message = ensure_samba_volume(ctid)
     if not ok:
-        return False, "SMB: не удалось смонтировать /mnt/smb_share: " + message
+        return False, "SMB: " + message
 
     if progress_cb:
         progress_cb(65, "запись compose Samba")
@@ -1587,6 +1886,10 @@ def install_samba(ctid: int, containers: dict, catalog: dict, ref: str,
     ok, message = start_samba_stack(ctid)
     if not ok:
         return False, message
+
+    ok, message = ensure_samba_service(ctid)
+    if not ok:
+        return False, "SMB: " + message
 
     with DATA_LOCK:
         containers["samba"] = resolve_entry("samba", ctid)
@@ -2789,21 +3092,37 @@ def main() -> int:
                     log_network(app, int(ctid), ok_ip, ip_info)
                     containers["samba"] = resolve_entry("samba", int(ctid))
                     save_json(CONTAINERS_FILE, containers)
-                mount_share(int(ctid))
+                ok_v, msg_v = ensure_samba_volume(int(ctid))
+                if not ok_v:
+                    update(app, status="failed", message="SMB: " + msg_v,
+                           progress=100, phase="")
+                    bump("failed")
+                    return
                 ok_c, msg_c, changed = ensure_samba_compose(int(ctid))
-                if ok_c and changed:
+                if ok_c:
                     ok_s, msg_s = start_samba_stack(int(ctid))
                 else:
                     ok_s, msg_s = ok_c, msg_c
+                if ok_s:
+                    ok_s, msg_s = ensure_samba_service(int(ctid))
                 if not ok_s:
                     update(app, status="failed", message=msg_s, progress=100,
                            phase="")
                     bump("failed")
+                    return
+                with DATA_LOCK:
+                    samba_ip = (containers.get("samba") or {}).get("ip") or ""
+                ok_m, msg_m = ensure_host_smb_mount(samba_ip, samba_password())
+                if not ok_m:
+                    log_engine_note("samba", msg_m)
+                suffix = "; compose обновлён" if changed else ""
+                if ok_m:
+                    suffix += f"; {msg_m}"
                 else:
-                    suffix = "; compose обновлён" if changed else ""
-                    update(app, status="skipped", ctid=int(ctid),
-                           message=f"уже установлен (CT {ctid}){suffix}")
-                    bump("skipped")
+                    suffix += f"; {msg_m}"
+                update(app, status="skipped", ctid=int(ctid),
+                       message=f"уже установлен (CT {ctid}){suffix}")
+                bump("skipped")
                 return
             with DATA_LOCK:
                 if not ctid:
@@ -2828,9 +3147,13 @@ def main() -> int:
                     containers["samba"] = resolve_entry("samba", int(ctid))
                     save_json(CONTAINERS_FILE, containers)
                     smb_url = containers["samba"].get("smb")
-                mount_share(int(ctid))
+                    samba_ip = containers["samba"].get("ip") or ""
+                ok_m, msg_m = ensure_host_smb_mount(samba_ip, samba_password())
+                if not ok_m:
+                    log_engine_note("samba", msg_m)
                 bump("ok")
-                update(app, status="ok", message=f"общая папка SMB: {smb_url}",
+                update(app, status="ok",
+                       message=f"общая папка SMB: {smb_url}; {msg_m}",
                        progress=100, phase="")
             else:
                 bump("failed")
@@ -2902,9 +3225,15 @@ def main() -> int:
                 mount_share(int(ctid))
                 if app == "qbittorrent":
                     configure_qbittorrent(int(ctid))
+            extra_msg = ""
             if app == "nextexplorer":
                 mount_credentials_dir(int(ctid))
-            extra_msg = ""
+                ok_ne, msg_ne = ensure_nextexplorer_local_folder(int(ctid))
+                if ok_ne:
+                    extra_msg = "; " + msg_ne
+                else:
+                    log_engine_note("nextexplorer", msg_ne)
+                    extra_msg = "; " + msg_ne
             if app == "dockge":
                 ok_st, msg_st = ensure_dockge_stacks(int(ctid), host)
                 if not ok_st:
@@ -2974,6 +3303,10 @@ def main() -> int:
                     configure_qbittorrent(ctid)
             if app == "nextexplorer":
                 mount_credentials_dir(ctid)
+                ok_ne, msg_ne = ensure_nextexplorer_local_folder(ctid)
+                if not ok_ne:
+                    log_engine_note("nextexplorer", msg_ne)
+                message += "; " + msg_ne
             bump("ok")
             update(app, status="ok", message=message, progress=100, phase="")
         else:
