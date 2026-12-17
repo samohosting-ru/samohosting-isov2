@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-16T06:44:32+00:00",
+  "generated_at": "2026-12-17T21:12:17+00:00",
   "upstream": {
     "repo": "community-scripts/ProxmoxVE",
     "commit": "bbbcf06",
@@ -314,7 +314,9 @@
         "ram_mb": 2048,
         "disk_gb": 8,
         "estimated": false
-      }
+      },
+      "os": "ubuntu",
+      "os_version": "24.04"
     },
     {
       "id": "agentgateway",
@@ -441,7 +443,9 @@
         "ram_mb": 1024,
         "disk_gb": 20,
         "estimated": false
-      }
+      },
+      "os": "alpine",
+      "os_version": "3.24"
     },
     {
       "id": "alpine-cinny",
@@ -459,7 +463,9 @@
         "ram_mb": 256,
         "disk_gb": 1,
         "estimated": false
-      }
+      },
+      "os": "alpine",
+      "os_version": "3.24"
     },
     {
       "id": "alpine-it-tools",
@@ -477,7 +483,9 @@
         "ram_mb": 256,
         "disk_gb": 1,
         "estimated": false
-      }
+      },
+      "os": "alpine",
+      "os_version": "3.24"
     },
     {
       "id": "alpine-komodo",
@@ -495,7 +503,9 @@
         "ram_mb": 1024,
         "disk_gb": 10,
         "estimated": false
-      }
+      },
+      "os": "alpine",
+      "os_version": "3.24"
     },
     {
       "id": "alpine-nextcloud",
@@ -513,7 +523,9 @@
         "ram_mb": 1024,
         "disk_gb": 2,
         "estimated": false
-      }
+      },
+      "os": "alpine",
+      "os_version": "3.24"
     },
     {
       "id": "alpine-redlib",
@@ -531,7 +543,9 @@
         "ram_mb": 512,
         "disk_gb": 1,
         "estimated": false
-      }
+      },
+      "os": "alpine",
+      "os_version": "3.24"
     },
     {
       "id": "alpine-wakapi",
@@ -549,7 +563,9 @@
         "ram_mb": 512,
         "disk_gb": 4,
         "estimated": false
-      }
+      },
+      "os": "alpine",
+      "os_version": "3.24"
     },
     {
       "id": "amazonlinux",
@@ -566,7 +582,9 @@
         "ram_mb": 2048,
         "disk_gb": 8,
         "estimated": false
-      }
+      },
+      "os": "amazonlinux",
+      "os_version": "2023"
     },
     {
       "id": "ampache",
@@ -676,7 +694,9 @@
         "ram_mb": 4096,
         "disk_gb": 16,
         "estimated": false
-      }
+      },
+      "os": "ubuntu",
+      "os_version": "24.04"
     },
     {
       "id": "apache-airflow",
@@ -1026,7 +1046,9 @@
         "ram_mb": 2048,
         "disk_gb": 5,
         "estimated": false
-      }
+      },
+      "os": "debian",
+      "os_version": "12"
     },
     {
       "id": "backrest",
@@ -1258,7 +1280,9 @@
         "ram_mb": 512,
         "disk_gb": 8,
         "estimated": false
-      }
+      },
+      "os": "debian",
+      "os_version": "12"
     },
     {
       "id": "bitmagnet",
@@ -1614,7 +1638,9 @@
         "ram_mb": 2048,
         "disk_gb": 8,
         "estimated": false
-      }
+      },
+      "os": "debian",
+      "os_version": "12"
     },
     {
       "id": "casdoor",
@@ -2822,7 +2848,9 @@
         "ram_mb": 2048,
         "disk_gb": 6,
         "estimated": false
-      }
+      },
+      "os": "debian",
+      "os_version": "12"
     },
     {
       "id": "domain-locker",
@@ -3085,7 +3113,9 @@
         "ram_mb": 2048,
         "disk_gb": 8,
         "estimated": false
-      }
+      },
+      "os": "ubuntu",
+      "os_version": "24.04"
     },
     {
       "id": "emdash",
@@ -3604,7 +3634,9 @@
         "ram_mb": 2048,
         "disk_gb": 8,
         "estimated": false
-      }
+      },
+      "os": "ubuntu",
+      "os_version": "24.04"
     },
     {
       "id": "floppy",
@@ -3762,7 +3794,9 @@
         "ram_mb": 2048,
         "disk_gb": 10,
         "estimated": false
-      }
+      },
+      "os": "debian",
+      "os_version": "12"
     },
     {
       "id": "freescout",
@@ -3814,7 +3848,9 @@
         "ram_mb": 6144,
         "disk_gb": 25,
         "estimated": false
-      }
+      },
+      "os": "debian",
+      "os_version": "12"
     },
     {
       "id": "fumadocs",
@@ -3955,7 +3991,9 @@
         "ram_mb": 2048,
         "disk_gb": 8,
         "estimated": true
-      }
+      },
+      "os": "debian",
+      "os_version": "3.24"
     },
     {
       "id": "github-runner",
@@ -3972,7 +4010,9 @@
         "ram_mb": 2048,
         "disk_gb": 8,
         "estimated": false
-      }
+      },
+      "os": "ubuntu",
+      "os_version": "24.04"
     },
     {
       "id": "gitlab",
@@ -5020,7 +5060,9 @@
         "ram_mb": 2048,
         "disk_gb": 6,
         "estimated": false
-      }
+      },
+      "os": "ubuntu",
+      "os_version": "24.04"
     },
     {
       "id": "investbrain",
@@ -5233,7 +5275,9 @@
         "ram_mb": 2048,
         "disk_gb": 16,
         "estimated": false
-      }
+      },
+      "os": "ubuntu",
+      "os_version": "24.04"
     },
     {
       "id": "jellyseerr",
@@ -5250,7 +5294,9 @@
         "ram_mb": 4096,
         "disk_gb": 8,
         "estimated": false
-      }
+      },
+      "os": "debian",
+      "os_version": "12"
     },
     {
       "id": "jenkins",
@@ -5393,7 +5439,9 @@
         "ram_mb": 2048,
         "disk_gb": 4,
         "estimated": false
-      }
+      },
+      "os": "ubuntu",
+      "os_version": "24.04"
     },
     {
       "id": "kan",
@@ -5604,7 +5652,9 @@
         "ram_mb": 512,
         "disk_gb": 4,
         "estimated": false
-      }
+      },
+      "os": "ubuntu",
+      "os_version": "24.04"
     },
     {
       "id": "koel",
@@ -6115,7 +6165,9 @@
         "ram_mb": 4096,
         "disk_gb": 12,
         "estimated": false
-      }
+      },
+      "os": "ubuntu",
+      "os_version": "24.04"
     },
     {
       "id": "linuxmint",
@@ -6132,7 +6184,9 @@
         "ram_mb": 2048,
         "disk_gb": 8,
         "estimated": false
-      }
+      },
+      "os": "mint",
+      "os_version": "zena"
     },
     {
       "id": "listenarr",
@@ -6199,7 +6253,9 @@
         "ram_mb": 1024,
         "disk_gb": 4,
         "estimated": false
-      }
+      },
+      "os": "ubuntu",
+      "os_version": "24.04"
     },
     {
       "id": "lldap",
@@ -6689,7 +6745,9 @@
         "ram_mb": 2048,
         "disk_gb": 8,
         "estimated": false
-      }
+      },
+      "os": "ubuntu",
+      "os_version": "24.04"
     },
     {
       "id": "mealie",
@@ -7132,7 +7190,9 @@
         "ram_mb": 1024,
         "disk_gb": 4,
         "estimated": false
-      }
+      },
+      "os": "debian",
+      "os_version": "12"
     },
     {
       "id": "n8n",
@@ -7647,7 +7707,9 @@
         "ram_mb": 2048,
         "disk_gb": 10,
         "estimated": false
-      }
+      },
+      "os": "ubuntu",
+      "os_version": "24.04"
     },
     {
       "id": "nodecast-tv",
@@ -7773,7 +7835,9 @@
         "ram_mb": 512,
         "disk_gb": 3,
         "estimated": false
-      }
+      },
+      "os": "alpine",
+      "os_version": "3.24"
     },
     {
       "id": "ntfy",
@@ -7825,7 +7889,9 @@
         "ram_mb": 2048,
         "disk_gb": 8,
         "estimated": false
-      }
+      },
+      "os": "ubuntu",
+      "os_version": "24.04"
     },
     {
       "id": "nzbget",
@@ -7948,7 +8014,9 @@
         "ram_mb": 4096,
         "disk_gb": 40,
         "estimated": false
-      }
+      },
+      "os": "ubuntu",
+      "os_version": "24.04"
     },
     {
       "id": "omada",
@@ -8038,7 +8106,9 @@
         "ram_mb": 1024,
         "disk_gb": 4,
         "estimated": false
-      }
+      },
+      "os": "debian",
+      "os_version": "12"
     },
     {
       "id": "onedev",
@@ -8182,7 +8252,9 @@
         "ram_mb": 512,
         "disk_gb": 4,
         "estimated": false
-      }
+      },
+      "os": "openeuler",
+      "os_version": "25.03"
     },
     {
       "id": "opengist",
@@ -8396,7 +8468,9 @@
         "ram_mb": 512,
         "disk_gb": 2,
         "estimated": false
-      }
+      },
+      "os": "ubuntu",
+      "os_version": "24.04"
     },
     {
       "id": "opnsense-vm",
@@ -8428,7 +8502,9 @@
         "ram_mb": 2048,
         "disk_gb": 8,
         "estimated": false
-      }
+      },
+      "os": "oracle",
+      "os_version": "9"
     },
     {
       "id": "orb",
@@ -9064,7 +9140,9 @@
         "ram_mb": 2048,
         "disk_gb": 8,
         "estimated": false
-      }
+      },
+      "os": "ubuntu",
+      "os_version": "24.04"
     },
     {
       "id": "pocketbase",
@@ -10351,7 +10429,9 @@
         "ram_mb": 2048,
         "disk_gb": 4,
         "estimated": false
-      }
+      },
+      "os": "ubuntu",
+      "os_version": "24.04"
     },
     {
       "id": "sftpgo",
@@ -10403,7 +10483,9 @@
         "ram_mb": 2048,
         "disk_gb": 8,
         "estimated": false
-      }
+      },
+      "os": "ubuntu",
+      "os_version": "24.04"
     },
     {
       "id": "shiori",
@@ -10923,7 +11005,9 @@
         "ram_mb": 2048,
         "disk_gb": 10,
         "estimated": false
-      }
+      },
+      "os": "ubuntu",
+      "os_version": "22.04"
     },
     {
       "id": "sqlserver2025",
@@ -10941,7 +11025,9 @@
         "ram_mb": 2048,
         "disk_gb": 10,
         "estimated": false
-      }
+      },
+      "os": "ubuntu",
+      "os_version": "24.04"
     },
     {
       "id": "squid",
@@ -12012,7 +12098,9 @@
         "ram_mb": 1024,
         "disk_gb": 3,
         "estimated": false
-      }
+      },
+      "os": "ubuntu",
+      "os_version": "24.04"
     },
     {
       "id": "typecho",
@@ -13184,7 +13272,9 @@
         "ram_mb": 2048,
         "disk_gb": 20,
         "estimated": false
-      }
+      },
+      "os": "debian",
+      "os_version": "12"
     },
     {
       "id": "yuvomi",

@@ -54,6 +54,7 @@ DASHBOARD_CONF_URL = os.environ.get(
 )
 DASHBOARD_APPS = {"dashy", "homepage", "homarr"}
 APP_PORTS = {
+    "alpine-nextcloud": 443,
     "adguard": 3000,
     "uptimekuma": 3001,
     "jellyfin": 8096,
@@ -77,6 +78,7 @@ APP_PORTS = {
     "owncloud-vm": 443,
 }
 APP_SCHEMES = {
+    "alpine-nextcloud": "https",
     "unifi-os-server-vm": "https",
     "nextcloud-vm": "https",
     "owncloud-vm": "https",
@@ -312,6 +314,16 @@ def pct_exec(ctid: int, *cmd: str, timeout: int = 15) -> str:
 
 def container_ip(ctid: int) -> str | None:
     out = pct_exec(ctid, "hostname", "-I")
+    for addr in out.split():
+        if addr and not addr.startswith("127.") and ":" not in addr:
+            return addr
+    # Alpine/busybox hostname может не поддерживать -I: читаем адрес через ip.
+    out = pct_exec(
+        ctid, "sh", "-c",
+        "ip -4 -o addr show eth0 2>/dev/null | "
+        "awk '{print $4}' | cut -d/ -f1",
+        timeout=10,
+    )
     for addr in out.split():
         if addr and not addr.startswith("127.") and ":" not in addr:
             return addr
@@ -929,6 +941,43 @@ def log_engine_note(name: str, message: str) -> None:
         pass
 
 
+def configure_alpine_nextcloud(ctid: int, ip: str) -> tuple[bool, str]:
+    """Прописывает финальный статический IP в trusted_domains Nextcloud."""
+    if not re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", ip or ""):
+        return False, f"Nextcloud: некорректный IP {ip!r}"
+    script = f"""set -e
+su -s /bin/sh nextcloud -c "php /usr/share/webapps/nextcloud/occ config:system:set trusted_domains 1 --value={ip}"
+su -s /bin/sh nextcloud -c "php /usr/share/webapps/nextcloud/occ config:system:set overwrite.cli.url --value=https://{ip}"
+su -s /bin/sh nextcloud -c "php /usr/share/webapps/nextcloud/occ config:system:set overwritehost --value={ip}"
+rc-service php-fpm85 restart >/dev/null 2>&1 || true
+rc-service nginx restart >/dev/null 2>&1 || true
+"""
+    try:
+        result = subprocess.run(
+            ["pct", "exec", str(ctid), "--", "sh", "-s"],
+            input=script, text=True, capture_output=True, timeout=120,
+        )
+    except Exception as exc:
+        return False, f"Nextcloud: ошибка настройки trusted_domains: {exc}"
+    if result.returncode != 0:
+        return False, ("Nextcloud: не удалось прописать trusted_domains: "
+                       + clean_error((result.stderr or result.stdout)[-300:]))
+    code = "000"
+    for _ in range(15):
+        probe = subprocess.run(
+            ["curl", "-k", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+             "--max-time", "5", f"https://{ip}/"],
+            capture_output=True, text=True,
+        )
+        code = probe.stdout.strip() or "000"
+        if code not in ("", "000"):
+            break
+        time.sleep(1)
+    if code in ("", "000"):
+        return True, f"Nextcloud настроен на https://{ip} (HTTP пока не ответил)"
+    return True, f"Nextcloud настроен на https://{ip} (HTTP {code})"
+
+
 def resolve_entry(app: str, ctid: int) -> dict:
     ip = container_ip(ctid) if pct_status(ctid) else None
     if app == "samba":
@@ -940,10 +989,14 @@ def resolve_entry(app: str, ctid: int) -> dict:
             "smb": f"smb://{ip}/smb_share" if ip else None,
         }
     port = APP_PORTS.get(app)
+    scheme = APP_SCHEMES.get(app, "http")
     if ip and port:
-        url = f"http://{ip}:{port}"
+        if scheme == "https" and port == 443:
+            url = f"https://{ip}"
+        else:
+            url = f"{scheme}://{ip}:{port}"
     elif ip:
-        url = f"http://{ip}"
+        url = f"{scheme}://{ip}"
     else:
         url = None
     return {"ctid": ctid, "ip": ip, "url": url}
@@ -1025,8 +1078,11 @@ def app_resources(catalog: dict, app_id: str) -> dict:
                 "ram": int(res.get("ram_mb") or 1024),
                 "disk": int(res.get("disk_gb") or 8),
                 "type": app.get("type") or "ct",
+                "os": str(app.get("os") or "debian"),
+                "os_version": str(app.get("os_version") or "13"),
             }
-    return {"cores": 2, "ram": 1024, "disk": 8, "type": "ct"}
+    return {"cores": 2, "ram": 1024, "disk": 8, "type": "ct",
+            "os": "debian", "os_version": "13"}
 
 
 def http_probe(url: str) -> bool:
@@ -2207,8 +2263,8 @@ def run_install(app_id: str, ctid: int, res: dict, ref: str, log_path: Path,
     env.update({
         "var_ctid": str(ctid),
         "var_hostname": app_id,
-        "var_os": "debian",
-        "var_version": "13",
+        "var_os": res.get("os") or "debian",
+        "var_version": res.get("os_version") or "13",
         "var_cpu": str(res["cores"]),
         "var_ram": str(res["ram"]),
         "var_disk": str(res["disk"]),
@@ -3350,6 +3406,12 @@ def main() -> int:
                 if app == "qbittorrent":
                     configure_qbittorrent(int(ctid))
             extra_msg = ""
+            if app == "alpine-nextcloud":
+                app_ip = (containers.get(app) or {}).get("ip") or ""
+                ok_nc, msg_nc = configure_alpine_nextcloud(int(ctid), app_ip)
+                if not ok_nc:
+                    log_engine_note(app, msg_nc)
+                extra_msg += "; " + msg_nc
             if app == "nextexplorer":
                 mount_credentials_dir(int(ctid))
                 ok_ne, msg_ne = ensure_nextexplorer_local_folder(int(ctid))
@@ -3431,6 +3493,12 @@ def main() -> int:
                 if not ok_ne:
                     log_engine_note("nextexplorer", msg_ne)
                 message += "; " + msg_ne
+            if app == "alpine-nextcloud":
+                app_ip = (containers.get(app) or {}).get("ip") or ""
+                ok_nc, msg_nc = configure_alpine_nextcloud(ctid, app_ip)
+                if not ok_nc:
+                    log_engine_note(app, msg_nc)
+                message += "; " + msg_nc
             bump("ok")
             update(app, status="ok", message=message, progress=100, phase="")
         else:

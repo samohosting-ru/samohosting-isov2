@@ -72,6 +72,8 @@ RES_RE = re.compile(r'var_(cpu|ram|disk)="\$\{var_(?:cpu|ram|disk):-([^}"]+)\}"'
 VM_RES_RE = re.compile(
     r'^\s*(CORE_COUNT|RAM_SIZE|DISK_SIZE)="?([0-9]+)G?"?', re.M)
 UNPRIV_RE = re.compile(r'var_unprivileged="\$\{var_unprivileged:-([^}"]*)\}"')
+OS_RE = re.compile(r'var_os="\$\{var_os:-([^}"]+)\}"')
+OS_VER_RE = re.compile(r'var_version="\$\{var_version:-([^}"]+)\}"')
 
 
 def git_info(upstream: Path) -> tuple[str | None, str | None]:
@@ -134,6 +136,19 @@ def parse_privileged(text: str) -> bool:
     return bool(match and match.group(1).strip() == "0")
 
 
+def parse_os(text: str) -> dict:
+    """ОС/версия по умолчанию из CT-скрипта (если отличается от Debian 13)."""
+    match = OS_RE.search(text)
+    if not match:
+        return {}
+    os_name = match.group(1).strip()
+    ver_match = OS_VER_RE.search(text)
+    os_version = ver_match.group(1).strip() if ver_match else "13"
+    if os_name == "debian" and os_version == "13":
+        return {}
+    return {"os": os_name, "os_version": os_version}
+
+
 def load_groups(path: Path) -> list[dict]:
     data = yaml.safe_load(path.read_text())
     groups = data["groups"]
@@ -172,7 +187,7 @@ def discover(upstream: Path, groups: list[dict]) -> tuple[list[dict], list[str]]
                 continue
 
             tags = parse_tags(text)
-            apps.append({
+            app = {
                 "id": slug,
                 "name": name_match.group(1).strip(),
                 "type": kind,
@@ -181,7 +196,10 @@ def discover(upstream: Path, groups: list[dict]) -> tuple[list[dict], list[str]]
                 "group": SLUG_GROUPS.get(slug) or group_for(tags, groups),
                 "privileged": parse_privileged(text),
                 "resources": parse_resources(text, kind),
-            })
+            }
+            if kind == "ct":
+                app.update(parse_os(text))
+            apps.append(app)
 
     return apps, skipped
 

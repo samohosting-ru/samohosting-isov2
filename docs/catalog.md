@@ -35,6 +35,7 @@ python3 catalog/build.py --upstream /tmp/opencode/ProxmoxVE --strict
 | `resources.ram_mb` | `var_ram` |
 | `resources.disk_gb` | `var_disk` |
 | `privileged` | `var_unprivileged=0` |
+| `os`, `os_version` | `var_os`, `var_version` (только если отличается от `debian` / `13`) |
 
 Правило ресурсов: если в скрипте несколько веток (Debian/Alpine), берётся
 **максимальное** значение — консервативно для fit-проверки. Если значения нет или оно
@@ -42,6 +43,13 @@ python3 catalog/build.py --upstream /tmp/opencode/ProxmoxVE --strict
 Для VM-скриптов ресурсы читаются из `CORE_COUNT` / `RAM_SIZE` / `DISK_SIZE`
 в `default_settings` (максимальное значение при нескольких ветках).
 Сейчас оценочных 39 из 745.
+
+ОС контейнера: движок по умолчанию ставит `debian` / `13`; для CT-приложений,
+где upstream-скрипт явно задаёт другую ОС (например, `alpine-nextcloud` —
+`alpine` / `3.24`, `alpine-*`, `npmplus`, Ubuntu-приложения), в снапшот пишутся
+`os` и `os_version`, и движок передаёт их в `var_os` / `var_version`. Скрипты без
+явного `var_os` (интерактивный выбор ОС) получают Debian 13, чтобы не было
+интерактивного меню.
 
 Пропускаются: базовые ОС (`debian`, `alpine`, `ubuntu`, `fedora`…, их `*-vm`),
 служебные `add-*`, `clean-*`, `cron-*`, `pve-scripts-local`. Итого 21 пропуск.

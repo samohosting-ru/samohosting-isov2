@@ -78,6 +78,8 @@ bash devlab/run.sh --force
 - ставит приложения последовательно через Community Helper Scripts;
 - передаёт `var_ctid`, `var_*` ресурсы, `var_container_storage=local-lvm`,
   `var_template_storage=local`, `mode=default` — без интерактивных меню и whiptail;
+  `var_os` / `var_version` берутся из `catalog.json` (по умолчанию `debian` / `13`,
+  для Alpine/Ubuntu-приложений — их upstream-значения);
 - пишет прогресс в `/var/lib/samohosting_installer/install-state.json`, логи в
   `/var/lib/samohosting_installer/logs/<app>.log`;
 - ошибка одного приложения не прерывает остальные (`failed`, идём дальше);
