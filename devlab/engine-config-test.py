@@ -17,6 +17,7 @@ import importlib.util
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -143,9 +144,32 @@ def main() -> int:
     # Ресурс Silverbullet из overrides.toml (2 GB upstream -> 4 GB).
     assert apps["silverbullet"]["resources"]["disk_gb"] == 4
 
+    # Явный ip.pool может задавать свободные адреса вне штатного .200-.250.
+    with tempfile.TemporaryDirectory(prefix="ip-pool-test-") as tmp:
+        saved_pool = engine.IP_POOL_FILE
+        try:
+            pool_path = Path(tmp) / "ip.pool"
+            engine.IP_POOL_FILE = str(pool_path)
+            with Env(SELFHOST_IP_POOL=None):
+                assert engine.ip_pool_candidates(200)[0] == 200
+                assert engine.ip_pool_candidates(200)[-1] == 250
+                pool_path.write_text("83,87,95,124,134,156,164,174,185\n")
+                assert engine.ip_pool_candidates(200) == [
+                    83, 87, 95, 124, 134, 156, 164, 174, 185]
+                pool_path.write_text("10-12,174,255,1\n")
+                assert engine.ip_pool_candidates(200) == [10, 11, 12, 174]
+        finally:
+            engine.IP_POOL_FILE = saved_pool
+
     # Повтор установки CT при сетевых/TLS-обрывах скачивания.
     assert engine.transient_failure("curl: (35) TLS connect error: unexpected eof")
     assert engine.transient_failure("Git DNS:github.com:(  ✖ )")
+    assert engine.transient_failure(
+        "Failed to download GPG key for docker from: "
+        "https://download.docker.com/linux/debian/gpg")
+    assert engine.transient_failure(
+        "APT: Package manager error (broken packages / dependency problems)"
+        " E: Cannot initiate the connection to deb.debian.org:80")
     assert not engine.transient_failure("Error: App: Unsupported OS")
 
     # Делители блоков файла доступов: ширина фиксированная, заголовок по центру.
@@ -188,7 +212,6 @@ def main() -> int:
     assert "KEEP_ME=1" in updated
     assert engine.update_env_text(updated, oo_env) == updated
 
-    import tempfile
     with tempfile.TemporaryDirectory(prefix="onlyoffice-test-") as tmp:
         tmp_path = Path(tmp)
         saved = (engine.CREDENTIALS_HOST_DIR, engine.CREDENTIALS_PUBLIC_TXT,

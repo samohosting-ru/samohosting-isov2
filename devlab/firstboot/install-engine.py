@@ -1091,6 +1091,8 @@ def reserve_static_ip(ctid: int, containers: dict,
         if not 1 <= last <= 254 or last == params["host_last"]:
             continue
         ip = f"{params['network']}.{last}"
+        if ip == params.get("gateway"):
+            continue
         if ip in used or not ip_is_free(ip):
             continue
         reserved_ips.add(ip)
@@ -1125,8 +1127,11 @@ def pool_base_last() -> int:
 def ip_pool_candidates(base: int) -> list[int]:
     """Последние октеты пула из ip.pool: диапазоны и отдельные адреса.
 
-    Формат: ``231-236``, ``245-247,224``, ``231-236,224,226``. Если файла
-    нет — исторический диапазон base..base+50 (не выше .250).
+    Формат: ``231-236``, ``245-247,224``, ``231-236,224,226``. Явный
+    ``/etc/samohosting_installer/ip.pool`` (или ``SELFHOST_IP_POOL``) может
+    задавать любые допустимые адреса хоста 2..254 — это нужно, если штатный
+    диапазон .200–.250 в сети уже занят. Если файла нет — исторический
+    диапазон base..base+50 (не выше .250).
     """
     start = max(200, base)
     end = max(start, min(250, base + 50))
@@ -1140,14 +1145,14 @@ def ip_pool_candidates(base: int) -> list[int]:
             continue
         match = re.fullmatch(r"(\d{1,3})\s*-\s*(\d{1,3})", token)
         if match:
-            a = max(200, min(254, int(match.group(1))))
+            a = max(2, min(254, int(match.group(1))))
             b = max(a, min(254, int(match.group(2))))
             for value in range(a, b + 1):
                 if value not in out:
                     out.append(value)
         elif token.isdigit():
             value = int(token)
-            if 200 <= value <= 254 and value not in out:
+            if 2 <= value <= 254 and value not in out:
                 out.append(value)
     return out or list(range(start, end + 1))
 
@@ -1240,6 +1245,8 @@ def assign_static_ip(ctid: int, containers: dict) -> tuple[bool, str]:
         if not 1 <= last <= 254 or last == params["host_last"]:
             continue
         ip = f"{params['network']}.{last}"
+        if ip == params.get("gateway"):
+            continue
         if ip in used or not ip_is_free(ip):
             continue
 
@@ -1956,8 +1963,9 @@ def cleanup_proxy_in_container(ctid: int) -> None:
         pass
 
 
-def run_base_container(app: str, ctid: int, res: dict, ref: str,
-                       log_path: Path, net_alloc: dict | None = None) -> tuple[bool, str]:
+def run_base_container_once(app: str, ctid: int, res: dict, ref: str,
+                            log_path: Path,
+                            net_alloc: dict | None = None) -> tuple[bool, str]:
     script = f"{RAW_BASE}/{ref}/ct/docker.sh"
     env = helper_env()
     env.update({
@@ -2048,12 +2056,46 @@ ADDON_TRANSIENT_MARKERS = (
     "auth.docker.io", "registry-1.docker.io", "tls handshake timeout",
     "i/o timeout", "git dns:", "github.com:(  ✖", "github.com:(✖",
     "interrupted by user (sigint)", "aborted by user (sigint)",
+    "failed to download gpg key", "download.docker.com",
+    "check network connectivity", "cannot initiate the connection",
+    "network is unreachable", "unable to fetch some archives",
+    "apt: package manager error",
 )
 
 def transient_failure(text: str) -> bool:
     """Сетевая/TLS-ошибка во время установки, которую имеет смысл повторить."""
     low = (text or "").lower()
     return any(marker in low for marker in ADDON_TRANSIENT_MARKERS)
+
+
+def run_base_container(app: str, ctid: int, res: dict, ref: str,
+                       log_path: Path,
+                       net_alloc: dict | None = None) -> tuple[bool, str]:
+    """Создаёт базовый LXC для addon/Samba с повтором сетевых сбоев."""
+    for attempt in range(1, INSTALL_RETRY_ATTEMPTS + 1):
+        ok, message = run_base_container_once(app, ctid, res, ref, log_path,
+                                              net_alloc=net_alloc)
+        if ok or attempt >= INSTALL_RETRY_ATTEMPTS or CANCEL.is_set():
+            return ok, message
+        try:
+            tail = log_path.read_text(errors="replace")[-12000:]
+        except OSError:
+            tail = ""
+        if not transient_failure(tail + "\n" + message):
+            return False, message
+        log_engine_note(
+            app,
+            f"сетевая ошибка базового контейнера (попытка {attempt}/"
+            f"{INSTALL_RETRY_ATTEMPTS}), повтор через "
+            f"{INSTALL_RETRY_DELAY} с: {message[:200]}")
+        cleaned, clean_msg = cleanup_failed_ct(
+            ctid, (net_alloc or {}).get("ip"))
+        if not cleaned:
+            return False, message + "; " + clean_msg
+        time.sleep(INSTALL_RETRY_DELAY)
+        if CANCEL.is_set():
+            raise InstallCancelled()
+    return False, message
 
 
 # Маркеры частичной установки addon: если файл уже есть, при повторе
@@ -2821,14 +2863,16 @@ def start_samba_stack(ctid: int) -> tuple[bool, str]:
 
 
 def install_samba(ctid: int, containers: dict, catalog: dict, ref: str,
-                  progress_cb=None) -> tuple[bool, str]:
+                  progress_cb=None, net_alloc: dict | None = None
+                  ) -> tuple[bool, str]:
     """SMB Share = отдельный Docker-LXC с Dockge и единственным стеком samba."""
     log_path = LOG_DIR / "samba.log"
     if pct_status(ctid) is None:
         res = app_resources(catalog, "samba")
         if progress_cb:
             progress_cb(5, "создание Docker-контейнера")
-        ok, message = run_base_container("samba", ctid, res, ref, log_path)
+        ok, message = run_base_container("samba", ctid, res, ref, log_path,
+                                         net_alloc=net_alloc)
         if ok:
             if progress_cb:
                 progress_cb(25, "установка Dockge")
@@ -4166,13 +4210,22 @@ def main() -> int:
                         bump("failed")
                         return
                     reserved_ctids.add(int(ctid))
+                try:
+                    net_alloc = reserve_static_ip(int(ctid), containers,
+                                                  reserved_ips)
+                except RuntimeError as exc:
+                    update(app, status="failed", message=str(exc),
+                           progress=100, phase="")
+                    bump("failed")
+                    return
             set_current(app, True)
             cb = make_progress(app)
             update(app, status="running", ctid=ctid,
+                   ip=net_alloc["ip"],
                    message="создаём Docker-контейнер…", progress=5,
                    phase="SMB Share")
             ok, message = install_samba(int(ctid), containers, catalog, ref,
-                                        progress_cb=cb)
+                                        progress_cb=cb, net_alloc=net_alloc)
             if ok and CANCEL.is_set():
                 raise InstallCancelled()
             if ok:
@@ -4181,6 +4234,7 @@ def main() -> int:
                     log_network(app, int(ctid), ok_ip, ip_info)
                     containers["samba"] = resolve_entry("samba", int(ctid))
                     save_json(CONTAINERS_FILE, containers)
+                    reserved_ips.discard(net_alloc["ip"])
                     smb_url = containers["samba"].get("smb")
                     samba_ip = containers["samba"].get("ip") or ""
                 ok_m, msg_m = ensure_host_smb_mount(samba_ip, samba_password())
@@ -4194,11 +4248,14 @@ def main() -> int:
                        progress=100, phase="")
             else:
                 if not existed_before:
-                    ok_clean, clean_msg = cleanup_failed_ct(ctid)
+                    ok_clean, clean_msg = cleanup_failed_ct(ctid,
+                                                             net_alloc["ip"])
                     if clean_msg:
                         message += "; " + clean_msg
                     if not ok_clean:
                         log_engine_note("samba", clean_msg)
+                with DATA_LOCK:
+                    reserved_ips.discard(net_alloc["ip"])
                 bump("failed")
                 update(app, status="failed", message=message, progress=100,
                        phase="")
