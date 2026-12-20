@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Проверка неинтерактивных настроек движка (install-engine.py).
+
+Покрывает то, что раньше ломалось в E2E-прогоне:
+  * privileged-приложения из каталога (var_unprivileged=0);
+  * порты addon-приложений (dokploy/komodo) и обработку неизвестного порта;
+  * ответы на интерактивные вопросы (Tomcat/PostgreSQL/Silverbullet/OpenCloud/
+    Paperless-GPT/Newt) и раннюю проверку обязательных параметров;
+  * увеличенный диск Silverbullet из catalog/overrides.toml.
+
+Запуск:
+    python3 devlab/engine-config-test.py
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load_engine():
+    spec = importlib.util.spec_from_file_location(
+        "selfhost_install_engine", ROOT / "devlab/firstboot/install-engine.py")
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+class Env:
+    """Временно выставить/убрать переменные окружения."""
+
+    def __init__(self, **values: str | None):
+        self.values = values
+        self.saved: dict[str, str | None] = {}
+
+    def __enter__(self):
+        for key, value in self.values.items():
+            self.saved[key] = os.environ.get(key)
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        return self
+
+    def __exit__(self, *exc):
+        for key, value in self.saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def main() -> int:
+    engine = load_engine()
+    catalog = json.loads((ROOT / "catalog/snapshot/catalog.json").read_text())
+    apps = {app["id"]: app for app in catalog["apps"]}
+
+    # Privileged из каталога доходит до upstream через var_unprivileged.
+    for app_id in ("iventoy", "unifi-os-server", "sqlserver2022", "dokploy"):
+        assert apps[app_id]["privileged"] is True, app_id
+        res = engine.app_resources(catalog, app_id)
+        assert res["privileged"] is True, app_id
+        assert engine.unprivileged_value(res) == "0", app_id
+    res = engine.app_resources(catalog, "jellyfin")
+    assert res["privileged"] is False
+    assert engine.unprivileged_value(res) == "1"
+    assert engine.app_resources(catalog, "нет-такого")["privileged"] is False
+
+    # Порты addon-приложений и отсутствие ложного падения без порта.
+    assert engine.APP_PORTS["dokploy"] == 3000
+    assert engine.APP_PORTS["komodo"] == 9120
+    assert engine.APP_PORTS["silverbullet"] == 3000
+    assert engine.APP_PORTS["apache-tomcat"] == 8080
+
+    # Ответы на вопросы upstream-скриптов.
+    with Env(var_apache_tomcat_version=None, var_postgresql_version=None,
+             var_opencloud_opencloud_fqdn=None, var_paperless_gpt_url=None,
+             var_paperless_gpt_api_token=None, var_silverbullet_runtime_api=None,
+             var_newt_agent=None):
+        tomcat = engine.app_extra_env("apache-tomcat")
+        assert tomcat["var_apache_tomcat_version"] == "11"
+        assert tomcat["var_apache_tomcat_jdk_version"] == "21"
+        pg = engine.app_extra_env("postgresql")
+        assert pg == {"var_postgresql_version": "17",
+                      "var_postgresql_adminer": "no"}
+        silver = engine.app_extra_env("silverbullet")
+        assert silver == {"var_silverbullet_runtime_api": "no"}
+        paperless = engine.app_extra_env("paperless-gpt")
+        assert paperless == {"var_paperless_gpt_enter_url": "no",
+                             "var_paperless_gpt_enter_token": "no"}
+        oc = engine.app_extra_env("opencloud")
+        assert oc["var_opencloud_opencloud_fqdn"] == "opencloud.home.arpa"
+        assert oc["var_opencloud_collabora_fqdn"] == "collabora.home.arpa"
+        assert oc["var_opencloud_wopi_fqdn"] == "wopi.home.arpa"
+        assert engine.app_extra_env("newt") == {"var_newt_agent": "newt"}
+
+    # Пользовательские переменные окружения не перетираются дефолтами.
+    with Env(var_apache_tomcat_version="10.1", var_postgresql_version="16",
+             var_paperless_gpt_url="http://192.168.1.50:8000",
+             var_paperless_gpt_api_token="tok",
+             var_opencloud_opencloud_fqdn="cloud.example.com"):
+        tomcat = engine.app_extra_env("apache-tomcat")
+        assert "var_apache_tomcat_version" not in tomcat
+        assert tomcat["var_apache_tomcat_jdk_version"] == "21"
+        pg = engine.app_extra_env("postgresql")
+        assert "var_postgresql_version" not in pg
+        assert pg["var_postgresql_adminer"] == "no"
+        paperless = engine.app_extra_env("paperless-gpt")
+        assert paperless == {"var_paperless_gpt_enter_url": "yes",
+                             "var_paperless_gpt_enter_token": "yes"}
+        oc = engine.app_extra_env("opencloud")
+        assert "var_opencloud_opencloud_fqdn" not in oc
+        assert oc["var_opencloud_wopi_fqdn"] == "wopi.home.arpa"
+
+    # Для проблемных приложений случайные вопросы не получают "y".
+    for app_id in ("apache-tomcat", "postgresql", "silverbullet",
+                   "paperless-gpt", "opencloud", "newt", "forgejo-runner"):
+        assert engine.app_stdin(app_id) == "\n\n\n\n", app_id
+    assert engine.app_stdin("jellyfin") == "y\ny\ny\n"
+
+    # Обязательные внешние параметры проверяются до создания CT/VM.
+    with Env(var_forgejo_instance=None, var_forgejo_runner_uuid=None,
+             var_forgejo_runner_token=None, NEWT_ID=None, NEWT_SECRET=None,
+             PANGOLIN_ENDPOINT=None, var_newt_id=None, var_newt_secret=None,
+             var_newt_endpoint=None, VM_NETBIRD_DOMAIN=None):
+        msg = engine.app_precheck("forgejo-runner")
+        assert msg and "var_forgejo_runner_token" in msg
+        msg = engine.app_precheck("newt")
+        assert msg and "var_newt_id" in msg and "var_newt_endpoint" in msg
+        msg = engine.app_precheck("netbird-server")
+        assert msg and "VM_NETBIRD_DOMAIN" in msg
+        assert engine.app_precheck("jellyfin") is None
+    with Env(var_forgejo_instance="https://git.example.com",
+             var_forgejo_runner_uuid="uuid",
+             var_forgejo_runner_token="token"):
+        assert engine.app_precheck("forgejo-runner") is None
+
+    # Ресурс Silverbullet из overrides.toml (2 GB upstream -> 4 GB).
+    assert apps["silverbullet"]["resources"]["disk_gb"] == 4
+
+    print("engine-config: ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

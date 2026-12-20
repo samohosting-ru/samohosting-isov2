@@ -10,8 +10,16 @@ catalog/build.py              # discover → normalize → group → validate �
 catalog/mapping/groups.yaml   # тег → группа меню (порядок = приоритет)
 catalog/presets.toml          # динамические пресеты (TOML, забираются по URL)
 catalog/local-apps.toml       # приложения вне upstream (SMB Share ставит движок)
+catalog/overrides.toml        # точечные правки ресурсов/флагов поверх upstream
 catalog/snapshot/catalog.json # сгенерированный снапшот (руками не править)
 ```
+
+`overrides.toml` применяется после разбора upstream-скриптов и до валидации:
+сейчас там увеличен диск `silverbullet` с 2 до 4 GB (на 2 GB установка падала
+с `ENOSPC`) и `kima-hub` с 20 до 35 GB (25 GB не хватило на распаковке
+torch/essentia, 35 GB проверено успешно); при необходимости туда же добавляются
+другие правки ресурсов или `privileged`. Неизвестный слаг в overrides — ошибка
+`--strict`.
 
 Запуск:
 
@@ -42,7 +50,7 @@ python3 catalog/build.py --upstream /tmp/opencode/ProxmoxVE --strict
 нечисловое — класс-дефолт (2 CPU / 1024 MB / 8 GB) и `estimated: true`.
 Для VM-скриптов ресурсы читаются из `CORE_COUNT` / `RAM_SIZE` / `DISK_SIZE`
 в `default_settings` (максимальное значение при нескольких ветках).
-Сейчас оценочных 39 из 745.
+Сейчас оценочных 34 из 736.
 
 ОС контейнера: движок по умолчанию ставит `debian` / `13`; для CT-приложений,
 где upstream-скрипт явно задаёт другую ОС (например, `alpine-nextcloud` —
@@ -52,7 +60,9 @@ python3 catalog/build.py --upstream /tmp/opencode/ProxmoxVE --strict
 интерактивного меню.
 
 Пропускаются: базовые ОС (`debian`, `alpine`, `ubuntu`, `fedora`…, их `*-vm`),
-служебные `add-*`, `clean-*`, `cron-*`, `pve-scripts-local`. Итого 21 пропуск.
+служебные `add-*`, `clean-*`, `cron-*`, `pve-scripts-local`, а также CT-скрипты
+удалённых/переименованных приложений без установочного `install/<slug>-install.sh`
+и без addon-скрипта `tools/addon/<slug>.sh` (tombstone-обёртки upstream). Итого 31 пропуск.
 
 ## 3. Группировка
 
@@ -62,7 +72,7 @@ python3 catalog/build.py --upstream /tmp/opencode/ProxmoxVE --strict
 productivity → infra → other`.
 
 Неочевидные случаи заданы по слагу в `SLUG_GROUPS` внутри `build.py`
-(например, `haos-vm → home`, `minio → files`, `mikrotik-routeros → network`).
+(например, `haos-vm → home`, `mikrotik-routeros → network`).
 Всё, что не смапилось, честно попадает в «Другое» — 44 приложения (6%), их список
 виден в снапшоте и ревьюится при обновлении upstream.
 
@@ -78,7 +88,7 @@ productivity → infra → other`.
   "apps": [{"id": "jellyfin", "name": "Jellyfin", "type": "ct", "group": "media",
             "tags": ["media"], "privileged": false,
             "resources": {"cores": 2, "ram_mb": 2048, "disk_gb": 16, "estimated": false}}],
-  "stats": {"apps": 745, "skipped": 21, "estimated": 39}
+  "stats": {"apps": 736, "skipped": 31, "estimated": 34}
 }
 ```
 
@@ -172,7 +182,7 @@ apps = ["adguard", "immich", "jellyfin", "uptimekuma", "homepage"]
 |---|---|---|
 | Домашняя лаборатория by samohosting.ru (id `samohosting-home`) | 8 | 15 CPU / 15 GB RAM / 72 GB |
 | Домашняя лаборатория (алиас прежнего starter-lab) | 5 | 10 CPU / 13.5 GB RAM / 48 GB |
-| Медиа-сервер | 7 | 16 CPU / 12 GB RAM / 48 GB |
+| Медиа-сервер | 7 | 16 CPU / 12 GB RAM / 52 GB |
 | Разработчик | 4 | 6 CPU / 5.5 GB RAM / 26 GB |
 
 Пресет `samohosting-home` — фирменный: он показывается первым пунктом меню и запускается
@@ -184,9 +194,9 @@ Immich временно убран из фирменного пресета на
 ## 6. Текущий результат
 
 ```
-upstream bbbcf06, приложений 746 (745 upstream + samba), пропущено 21, оценочных 39
-Фото 5 · Медиа 148 · Файлы 57 · Дом 52 · Сеть 81 · Разработка 93 ·
-Мониторинг 44 · Безопасность 23 · Продуктивность 182 · Инфраструктура 17 · Другое 44
+upstream bbbcf06, приложений 736 (735 upstream + samba), пропущено 31, оценочных 34
+Фото 5 · Медиа 145 · Файлы 56 · Дом 52 · Сеть 81 · Разработка 91 ·
+Мониторинг 43 · Безопасность 23 · Продуктивность 179 · Инфраструктура 17 · Другое 44
 ```
 
 ### 6.1 Локальные приложения

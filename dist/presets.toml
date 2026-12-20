@@ -49,7 +49,7 @@ apps = [
   "prowlarr",
   "bazarr",
   "qbittorrent",
-  "jellyseerr",
+  "seerr",
 ]
 
 [[preset]]

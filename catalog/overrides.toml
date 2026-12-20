@@ -1,0 +1,17 @@
+# Точечные правки каталога поверх upstream-скриптов.
+# Применяются catalog/build.py при генерации снапшота — руками
+# catalog/snapshot/catalog.json не правим.
+#
+# Поля: id (обязательно), cores, ram_mb, disk_gb, privileged.
+
+[[app]]
+id = "silverbullet"
+disk_gb = 4
+# Upstream заявляет 2 GB, но на Debian 13 установка упирается в ENOSPC
+# уже на apt/распаковке. 4 GB — минимальный рабочий запас.
+
+[[app]]
+id = "kima-hub"
+disk_gb = 35
+# Upstream заявляет 20 GB, но torch/essentia/transformers не влезают:
+# проверено — 25 GB падает на распаковке, 35 GB устанавливается успешно.

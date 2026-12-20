@@ -68,6 +68,12 @@ APP_PORTS = {
     "homepage": 3000,
     "homarr": 7575,
     "nextexplorer": 3000,
+    "dokploy": 3000,
+    "komodo": 9120,
+    "silverbullet": 3000,
+    "apache-tomcat": 8080,
+    "iventoy": 26000,
+    "paperless-gpt": 8080,
     # VM-приложения: веб-интерфейс после установки (если известен).
     "haos-vm": 8123,
     "pimox-haos-vm": 8123,
@@ -213,6 +219,7 @@ socket.on("apiKeyList", (list) => { knownKeys = Array.isArray(list) ? list : [];
 
 KUMA_API_KEY_FILE = STATE_DIR / "kuma-api-key"
 IP_BASE_FILE = "/etc/samohosting_installer/ip.base"
+IP_POOL_FILE = "/etc/samohosting_installer/ip.pool"
 DOMAIN_FILE = "/etc/samohosting_installer/domain"
 CREDENTIALS_HOST_DIR = Path("/mnt/credentials")
 CREDENTIALS_PUBLIC_TXT = CREDENTIALS_HOST_DIR / "credentials.txt"
@@ -347,11 +354,35 @@ def qm_status(vmid: int) -> str | None:
     return "unknown"
 
 
-def cleanup_failed_ct(ctid: int) -> tuple[bool, str]:
+def cleanup_orphan_ct_lvs(ctid: int) -> None:
+    """Удаляет тонкие тома vm-<ctid>-disk-*, оставшиеся от сбоя/таймаута.
+
+    Иначе upstream core видит LV в validate_container_id, считает CTID занятым
+    и молча создаёт контейнер под другим ID — движок теряет его при очистке.
+    """
+    try:
+        out = subprocess.run(["lvs", "--noheadings", "-o", "vg_name,lv_name"],
+                             capture_output=True, text=True, timeout=20).stdout
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) != 2:
+                continue
+            vg, lv = parts
+            if re.match(rf"^vm-{ctid}-disk-\d+$", lv):
+                subprocess.run(["/sbin/lvremove", "-f", f"/dev/{vg}/{lv}"],
+                               capture_output=True, timeout=60)
+    except Exception:
+        pass
+
+
+def cleanup_failed_ct(ctid: int, ip: str | None = None) -> tuple[bool, str]:
     """Удаляет CT, созданный в рамках неудачной установки."""
     try:
         status = pct_status(ctid)
         if status is None:
+            cleanup_orphan_ct_lvs(ctid)
+            if ip:
+                clear_neighbor(ip)
             return True, ""
         if status == "running":
             subprocess.run(["pct", "stop", str(ctid)],
@@ -361,7 +392,10 @@ def cleanup_failed_ct(ctid: int) -> tuple[bool, str]:
              "--destroy-unreferenced-disks", "1"],
             capture_output=True, text=True, timeout=120,
         )
+        cleanup_orphan_ct_lvs(ctid)
         if pct_status(ctid) is None:
+            if ip:
+                clear_neighbor(ip)
             return True, f"созданный CT {ctid} удалён после сбоя"
         detail = clean_error((result.stderr or result.stdout)[-200:])
         return False, f"не удалось удалить CT {ctid}: {detail}"
@@ -769,6 +803,91 @@ def network_params(ctid: int) -> dict | None:
     }
 
 
+def host_network_params(bridge: str = "vmbr0") -> dict | None:
+    """Сеть/шлюз/префикс/DNS хоста — для статического IP ещё до создания CT."""
+    route = subprocess.run(["ip", "-4", "route", "show", "default"],
+                           capture_output=True, text=True).stdout
+    gw_match = re.search(r"via (\d+\.\d+\.\d+\.\d+)", route)
+    dev_match = re.search(r"\bdev (\S+)", route)
+    if dev_match:
+        bridge = dev_match.group(1)
+    addr = subprocess.run(["ip", "-4", "-o", "addr", "show", bridge],
+                          capture_output=True, text=True).stdout
+    addr_match = re.search(r"inet (\d+\.\d+\.\d+\.\d+)/(\d+)", addr)
+    if not addr_match:
+        return None
+    host_ip = addr_match.group(1)
+    gateway = gw_match.group(1) if gw_match else None
+    dns = gateway
+    try:
+        for line in Path("/etc/resolv.conf").read_text(encoding="utf-8").splitlines():
+            match = re.match(r"\s*nameserver\s+(\d+\.\d+\.\d+\.\d+)\s*$", line)
+            if match:
+                dns = match.group(1)
+                break
+    except OSError:
+        pass
+    return {
+        "gateway": gateway,
+        "prefix": int(addr_match.group(2)),
+        "network": host_ip.rsplit(".", 1)[0],
+        "host_last": int(host_ip.split(".")[-1]),
+        "dns": dns,
+    }
+
+
+def clear_neighbor(ip: str) -> None:
+    """Убирает ARP-запись освобождённого CT, чтобы она не блокировала пул."""
+    try:
+        out = subprocess.run(["ip", "neigh", "show", ip],
+                             capture_output=True, text=True).stdout
+        dev_match = re.search(r"\bdev (\S+)", out)
+        dev = dev_match.group(1) if dev_match else "vmbr0"
+        subprocess.run(["ip", "neigh", "del", ip, "dev", dev],
+                       capture_output=True, timeout=10)
+    except Exception:
+        pass
+
+
+def reserve_static_ip(ctid: int, containers: dict,
+                      reserved_ips: set[str]) -> dict:
+    """Выбирает свободный IP из пула до создания CT (var_net/var_gateway)."""
+    params = host_network_params()
+    if not params or not params.get("gateway"):
+        raise RuntimeError("не удалось определить сеть/шлюз для статического IP")
+    used = set(reserved_ips)
+    for info in containers.values():
+        if isinstance(info, dict) and info.get("ip"):
+            used.add(info["ip"])
+    base = pool_base_last()
+    candidates = ip_pool_candidates(base)
+    preferred = ctid if ctid in candidates else candidates[0]
+    order = [preferred] + [x for x in candidates if x != preferred]
+    for last in order:
+        if not 1 <= last <= 254 or last == params["host_last"]:
+            continue
+        ip = f"{params['network']}.{last}"
+        if ip in used or not ip_is_free(ip):
+            continue
+        reserved_ips.add(ip)
+        return {
+            "ip": ip,
+            "prefix": params["prefix"],
+            "gateway": params["gateway"],
+            "dns": params.get("dns") or params["gateway"],
+        }
+    raise RuntimeError("нет свободных адресов в пуле")
+
+
+def add_net_env(env: dict, net_alloc: dict | None) -> None:
+    if not net_alloc:
+        return
+    env["var_net"] = f"{net_alloc['ip']}/{net_alloc['prefix']}"
+    env["var_gateway"] = net_alloc["gateway"]
+    if net_alloc.get("dns"):
+        env["var_ns"] = net_alloc["dns"]
+
+
 def pool_base_last() -> int:
     raw = ""
     try:
@@ -777,6 +896,41 @@ def pool_base_last() -> int:
         raw = os.environ.get("SELFHOST_IP_BASE", "").strip()
     match = re.search(r"(?:^|\.)(\d+)$", raw)
     return int(match.group(1)) if match else 200
+
+
+def ip_pool_candidates(base: int) -> list[int]:
+    """Последние октеты пула из ip.pool: диапазоны и отдельные адреса.
+
+    Формат: ``231-236``, ``245-247,224``, ``231-236,224,226``. Если файла
+    нет — исторический диапазон base..base+50 (не выше .250).
+    """
+    start = max(200, base)
+    end = max(start, min(250, base + 50))
+    try:
+        raw = Path(IP_POOL_FILE).read_text().strip()
+    except OSError:
+        raw = os.environ.get("SELFHOST_IP_POOL", "").strip()
+    out: list[int] = []
+    for token in re.split(r"[,;\s]+", raw):
+        if not token:
+            continue
+        match = re.fullmatch(r"(\d{1,3})\s*-\s*(\d{1,3})", token)
+        if match:
+            a = max(200, min(254, int(match.group(1))))
+            b = max(a, min(254, int(match.group(2))))
+            for value in range(a, b + 1):
+                if value not in out:
+                    out.append(value)
+        elif token.isdigit():
+            value = int(token)
+            if 200 <= value <= 254 and value not in out:
+                out.append(value)
+    return out or list(range(start, end + 1))
+
+
+def ip_pool_bounds(base: int) -> tuple[int, int]:
+    candidates = ip_pool_candidates(base)
+    return candidates[0], candidates[-1]
 
 
 def net_debug(ctid: int, text: str) -> None:
@@ -855,8 +1009,9 @@ def assign_static_ip(ctid: int, containers: dict) -> tuple[bool, str]:
 
     used = {(info or {}).get("ip") for info in containers.values()}
     base = pool_base_last()
-    preferred = ctid if CTID_START <= ctid <= CTID_END else base
-    order = [preferred] + [base + offset for offset in range(0, 51)]
+    candidates = ip_pool_candidates(base)
+    preferred = ctid if ctid in candidates else candidates[0]
+    order = [preferred] + [x for x in candidates if x != preferred]
     for last in order:
         if not 1 <= last <= 254 or last == params["host_last"]:
             continue
@@ -1083,9 +1238,48 @@ def app_resources(catalog: dict, app_id: str) -> dict:
                 "type": app.get("type") or "ct",
                 "os": str(app.get("os") or "debian"),
                 "os_version": str(app.get("os_version") or "13"),
+                "privileged": bool(app.get("privileged")),
             }
     return {"cores": 2, "ram": 1024, "disk": 8, "type": "ct",
-            "os": "debian", "os_version": "13"}
+            "os": "debian", "os_version": "13", "privileged": False}
+
+
+def unprivileged_value(res: dict) -> str:
+    """var_unprivileged для upstream: 0 — privileged, 1 — обычный LXC."""
+    return "0" if res.get("privileged") else "1"
+
+
+def app_precheck(app_id: str) -> str | None:
+    """Проверить обязательные параметры до создания CT/VM.
+
+    Скрипты, которым нужны внешние учётные данные или домен, не должны
+    тратить время на создание контейнера и падать непонятной ошибкой
+    upstream-обёртки. Возвращаем понятное сообщение со списком переменных.
+    """
+    required = {
+        "forgejo-runner": (
+            (("var_forgejo_instance",), "URL Forgejo (var_forgejo_instance)"),
+            (("var_forgejo_runner_uuid",), "UUID раннера (var_forgejo_runner_uuid)"),
+            (("var_forgejo_runner_token",), "токен регистрации (var_forgejo_runner_token)"),
+        ),
+        "newt": (
+            (("NEWT_ID", "var_newt_id"), "Pangolin Site ID (var_newt_id)"),
+            (("NEWT_SECRET", "var_newt_secret"), "Pangolin Site Secret (var_newt_secret)"),
+            (("PANGOLIN_ENDPOINT", "var_newt_endpoint"), "Pangolin endpoint (var_newt_endpoint)"),
+        ),
+        "netbird-server": (
+            (("VM_NETBIRD_DOMAIN",), "публичный домен (VM_NETBIRD_DOMAIN)"),
+        ),
+    }.get(app_id)
+    if not required:
+        return None
+    missing = [
+        label for names, label in required
+        if not any(os.environ.get(name, "").strip() for name in names)
+    ]
+    if missing:
+        return "нужна настройка: " + ", ".join(missing)
+    return None
 
 
 def host_timezone() -> str:
@@ -1100,23 +1294,102 @@ def host_timezone() -> str:
 
 
 def app_extra_env(app_id: str) -> dict:
-    """Ответы на интерактивные вопросы конкретных upstream-скриптов."""
+    """Неинтерактивные ответы upstream-скриптам.
+
+    Значения по умолчанию не перетирают уже заданные переменные окружения:
+    helper_env() копирует os.environ, поэтому пользователь может переопределить
+    версию, домен или другие параметры через var_* снаружи.
+    """
+    defaults: dict[str, str] = {}
     if app_id == "npmplus":
-        return {
+        defaults = {
             "var_npmplus_tz": host_timezone(),
             "var_npmplus_acme_email": "admin@local.com",
         }
-    if app_id == "linkwarden":
-        return {"var_linkwarden_adminer": "no"}
-    return {}
+    elif app_id == "linkwarden":
+        defaults = {"var_linkwarden_adminer": "no"}
+    elif app_id == "apache-tomcat":
+        defaults = {
+            "var_apache_tomcat_version": "11",
+            "var_apache_tomcat_jdk_version": "21",
+        }
+    elif app_id == "postgresql":
+        defaults = {
+            "var_postgresql_version": "17",
+            "var_postgresql_adminer": "no",
+        }
+    elif app_id == "silverbullet":
+        # Не ставим Chromium (~700 MB) без явного запроса пользователя.
+        defaults = {"var_silverbullet_runtime_api": "no"}
+    elif app_id == "paperless-gpt":
+        # Без явно заданных URL/токена ставим с placeholder-значениями:
+        # пользователь заполнит их позже в .env, контейнер не падает.
+        defaults = {
+            "var_paperless_gpt_enter_url":
+                "yes" if os.environ.get("var_paperless_gpt_url") else "no",
+            "var_paperless_gpt_enter_token":
+                "yes" if os.environ.get("var_paperless_gpt_api_token") else "no",
+        }
+    elif app_id == "opencloud":
+        # Скрипт требует три FQDN с валидным TLD. Домашний домен по умолчанию
+        # можно переопределить через var_opencloud_*_fqdn.
+        defaults = {
+            "var_opencloud_opencloud_fqdn": "opencloud.home.arpa",
+            "var_opencloud_collabora_fqdn": "collabora.home.arpa",
+            "var_opencloud_wopi_fqdn": "wopi.home.arpa",
+        }
+    elif app_id == "newt":
+        defaults = {"var_newt_agent": "newt"}
+    return {key: value for key, value in defaults.items()
+            if key not in os.environ}
+
+
+# Для этих приложений при неожиданном интерактивном вопросе лучше принять
+# значение по умолчанию (пустая строка), чем подставить "y".
+BLANK_STDIN_APPS = {
+    "apache-tomcat", "postgresql", "silverbullet", "paperless-gpt",
+    "opencloud", "newt", "forgejo-runner",
+}
+
+
+def app_stdin(app_id: str) -> str:
+    """Ответы на случайные интерактивные вопросы helper-скрипта."""
+    if app_id in BLANK_STDIN_APPS:
+        return "\n\n\n\n"
+    return "y\ny\ny\n"
+
+
+class ProbeError(RuntimeError):
+    """Сеть/прокси не дали проверить наличие скрипта (не путать с 404)."""
+
+
+def http_status(url: str) -> int:
+    last = "нет ответа"
+    for _ in range(3):
+        env = os.environ.copy()
+        proxy_env(env)
+        try:
+            probe = subprocess.run(
+                ["curl", "-sS", "-L", "-o", "/dev/null", "-w", "%{http_code}",
+                 "--connect-timeout", "5", "--max-time", "12", url],
+                capture_output=True, text=True, env=env, timeout=20,
+            )
+        except subprocess.TimeoutExpired:
+            last = "таймаут curl"
+            time.sleep(2)
+            continue
+        code = (probe.stdout or "").strip()
+        if code.isdigit() and code != "000":
+            return int(code)
+        lines = [x.strip() for x in (probe.stderr or "").splitlines() if x.strip()]
+        last = lines[-1][:140] if lines else "нет ответа"
+        time.sleep(2)
+    raise ProbeError(last)
 
 
 def http_probe(url: str) -> bool:
-    env = os.environ.copy()
-    proxy_env(env)
-    probe = subprocess.run(["curl", "-fsSL", "-o", "/dev/null", "--max-time", "15", url],
-                           capture_output=True, env=env)
-    return probe.returncode == 0
+    status = http_status(url)
+    return 200 <= status < 400
 
 
 def is_addon(app: str, ref: str) -> bool:
@@ -1265,7 +1538,7 @@ def cleanup_proxy_in_container(ctid: int) -> None:
 
 
 def run_base_container(app: str, ctid: int, res: dict, ref: str,
-                       log_path: Path) -> tuple[bool, str]:
+                       log_path: Path, net_alloc: dict | None = None) -> tuple[bool, str]:
     script = f"{RAW_BASE}/{ref}/ct/docker.sh"
     env = helper_env()
     env.update({
@@ -1276,7 +1549,7 @@ def run_base_container(app: str, ctid: int, res: dict, ref: str,
         "var_cpu": str(res["cores"]),
         "var_ram": str(res["ram"]),
         "var_disk": str(res["disk"]),
-        "var_unprivileged": "1",
+        "var_unprivileged": unprivileged_value(res),
         "var_container_storage": "local-lvm",
         "var_template_storage": "local",
         "var_docker_socket": "n",
@@ -1286,6 +1559,7 @@ def run_base_container(app: str, ctid: int, res: dict, ref: str,
         "COMMUNITY_SCRIPTS_CORE_URL": CORE_URL,
         "TERM": "xterm",
     })
+    add_net_env(env, net_alloc)
     proxy_env(env)
     stop = threading.Event()
     proxy = PROXY_ENV_URL or start_proxy_bridge()
@@ -1303,16 +1577,20 @@ def run_base_container(app: str, ctid: int, res: dict, ref: str,
                 # input= обязателен: helper не должен читать stdin с /dev/tty1
                 # TUI (иначе upstream stty sane сбрасывает cbreak curses).
                 result = subprocess.run(
-                    ["bash", "-c",
+                    ["timeout", "-k", "10", str(INSTALL_TIMEOUT),
+                     "bash", "-c",
                      f'rm -f /tmp/selfhost-base-{app}.sh; '
                      f'curl -fsSL --retry 3 --connect-timeout 10 --max-time 120 '
                      f'{script} -o /tmp/selfhost-base-{app}.sh && '
                      f'bash /tmp/selfhost-base-{app}.sh default'],
                     input="y\ny\ny\n", text=True,
                     env=env, stdout=log, stderr=subprocess.STDOUT,
-                    timeout=INSTALL_TIMEOUT,
+                    timeout=INSTALL_TIMEOUT + 30,
                 )
             except subprocess.TimeoutExpired:
+                log.write("\n# таймаут создания базового контейнера\n")
+                return False, "таймаут создания базового контейнера"
+            if result.returncode == 124:
                 log.write("\n# таймаут создания базового контейнера\n")
                 return False, "таймаут создания базового контейнера"
     finally:
@@ -1348,6 +1626,7 @@ ADDON_TRANSIENT_MARKERS = (
 def run_addon(app: str, ctid: int, ref: str, log_path: Path,
               progress_cb=None) -> tuple[bool, str]:
     url = f"{RAW_BASE}/{ref}/tools/addon/{app}.sh"
+    port = APP_PORTS.get(app)
     if progress_cb:
         progress_cb(55, "установка Docker и addon")
     env = helper_env()
@@ -1370,11 +1649,17 @@ def run_addon(app: str, ctid: int, ref: str, log_path: Path,
             )
             try:
                 result = subprocess.run(
-                    ["pct", "exec", str(ctid), "--", "bash", "-c", cmd],
+                    ["timeout", "-k", "10", str(INSTALL_TIMEOUT),
+                     "pct", "exec", str(ctid), "--", "bash", "-c", cmd],
                     input="y\ny\n", text=True, stdout=log,
-                    stderr=subprocess.STDOUT, timeout=INSTALL_TIMEOUT, env=env,
+                    stderr=subprocess.STDOUT, timeout=INSTALL_TIMEOUT + 30,
+                    env=env,
                 )
             except subprocess.TimeoutExpired:
+                log.write("\n# таймаут установки addon\n")
+                log.flush()
+                return False, "таймаут установки addon"
+            if result.returncode == 124:
                 log.write("\n# таймаут установки addon\n")
                 log.flush()
                 return False, "таймаут установки addon"
@@ -1405,7 +1690,6 @@ def run_addon(app: str, ctid: int, ref: str, log_path: Path,
         # Проверяем фактический порт, чтобы не записать ложный статус failed.
         probe_code = "000"
         ip = container_ip(ctid)
-        port = APP_PORTS.get(app)
         if ip and port:
             for _ in range(8):
                 probe = subprocess.run(
@@ -1430,7 +1714,6 @@ def run_addon(app: str, ctid: int, ref: str, log_path: Path,
 
     def wait_port(timeout_s: int = 60) -> str:
         ip = container_ip(ctid)
-        port = APP_PORTS.get(app)
         if not (ip and port):
             return "000"
         code = "000"
@@ -1446,6 +1729,18 @@ def run_addon(app: str, ctid: int, ref: str, log_path: Path,
             time.sleep(2)
         return code
 
+    # Для addon без известного порта (например, новый upstream-скрипт)
+    # не делаем ложный failed из-за отсутствия записи в APP_PORTS:
+    # ориентируемся на код возврата скрипта и живой контейнер.
+    if not port:
+        if env.get("HTTP_PROXY"):
+            cleanup_proxy_in_container(ctid)
+        if pct_status(ctid) is None:
+            return False, "addon установлен, но контейнер не найден"
+        if progress_cb:
+            progress_cb(97, "проверка сервиса")
+        return True, f"addon установлен в контейнер {ctid} (порт не проверялся)"
+
     code = wait_port(60)
     # Убираем прокси из контейнера после установки addon; перезапуск docker
     # может кратковременно уронить сервис — поэтому проверяем порт ещё раз.
@@ -1456,7 +1751,7 @@ def run_addon(app: str, ctid: int, ref: str, log_path: Path,
         else:
             code = wait_port(30)
     if code in ("", "000"):
-        return False, f"addon установлен, но порт {APP_PORTS.get(app)} не отвечает"
+        return False, f"addon установлен, но порт {port} не отвечает"
     if progress_cb:
         progress_cb(97, "проверка сервиса")
     return True, f"addon установлен в контейнер {ctid}"
@@ -2283,7 +2578,7 @@ def ensure_dockge_stacks(ctid: int, host_ip: str | None = None) -> tuple[bool, s
 
 
 def run_install(app_id: str, ctid: int, res: dict, ref: str, log_path: Path,
-                progress_cb=None) -> tuple[bool, str]:
+                progress_cb=None, net_alloc: dict | None = None) -> tuple[bool, str]:
     script = f"{RAW_BASE}/{ref}/ct/{app_id}.sh"
     env = helper_env()
     env.update({
@@ -2294,7 +2589,7 @@ def run_install(app_id: str, ctid: int, res: dict, ref: str, log_path: Path,
         "var_cpu": str(res["cores"]),
         "var_ram": str(res["ram"]),
         "var_disk": str(res["disk"]),
-        "var_unprivileged": "1",
+        "var_unprivileged": unprivileged_value(res),
         "var_container_storage": "local-lvm",
         "var_template_storage": "local",
         "var_verbose": "yes",
@@ -2304,6 +2599,7 @@ def run_install(app_id: str, ctid: int, res: dict, ref: str, log_path: Path,
         "TERM": "xterm",
     })
     env.update(app_extra_env(app_id))
+    add_net_env(env, net_alloc)
     proxy_env(env)
 
     stop = threading.Event()
@@ -2337,20 +2633,24 @@ def run_install(app_id: str, ctid: int, res: dict, ref: str, log_path: Path,
             log.flush()
             try:
                 result = subprocess.run(
-                    ["bash", "-c",
+                    ["timeout", "-k", "10", str(INSTALL_TIMEOUT),
+                     "bash", "-c",
                      f'rm -f /tmp/selfhost-{app_id}.sh; '
                      f'curl -fsSL --retry 3 --connect-timeout 10 --max-time 120 '
                      f'{script} -o /tmp/selfhost-{app_id}.sh && '
                      f'bash /tmp/selfhost-{app_id}.sh default'],
-                    input="y\ny\ny\n", text=True,
+                    input=app_stdin(app_id), text=True,
                     env=env, stdout=log, stderr=subprocess.STDOUT,
-                    timeout=INSTALL_TIMEOUT,
+                    timeout=INSTALL_TIMEOUT + 30,
                 )
             except subprocess.TimeoutExpired:
                 log.write(f"\n# таймаут {INSTALL_TIMEOUT}s\n")
                 return False, "таймаут установки"
             finally:
                 log.flush()
+            if result.returncode == 124:
+                log.write(f"\n# таймаут {INSTALL_TIMEOUT}s\n")
+                return False, "таймаут установки"
     finally:
         stop.set()
         watcher.join(timeout=2)
@@ -2415,20 +2715,24 @@ def run_vm_install(app_id: str, vmid: int, res: dict, ref: str,
             log.flush()
             try:
                 result = subprocess.run(
-                    ["bash", "-c",
+                    ["timeout", "-k", "10", str(INSTALL_TIMEOUT),
+                     "bash", "-c",
                      f'rm -f /tmp/selfhost-{app_id}.sh; '
                      f'curl -fsSL --retry 3 --connect-timeout 10 --max-time 120 '
                      f'{script} -o /tmp/selfhost-{app_id}.sh && '
                      f'bash /tmp/selfhost-{app_id}.sh default'],
-                    input="y\ny\ny\n", text=True,
+                    input=app_stdin(app_id), text=True,
                     env=env, stdout=log, stderr=subprocess.STDOUT,
-                    timeout=INSTALL_TIMEOUT,
+                    timeout=INSTALL_TIMEOUT + 30,
                 )
             except subprocess.TimeoutExpired:
                 log.write(f"\n# таймаут {INSTALL_TIMEOUT}s\n")
                 return False, "таймаут создания VM"
             finally:
                 log.flush()
+            if result.returncode == 124:
+                log.write(f"\n# таймаут {INSTALL_TIMEOUT}s\n")
+                return False, "таймаут создания VM"
     finally:
         stop.set()
         watcher.join(timeout=2)
@@ -3216,6 +3520,7 @@ def main() -> int:
 
     started_ts = time.time()
     reserved_ctids: set[int] = set()
+    reserved_ips: set[str] = set()
 
     def recalc_locked() -> None:
         total = max(1, len(state["apps"]))
@@ -3369,6 +3674,13 @@ def main() -> int:
             bump("failed")
             return
 
+        precheck = app_precheck(app)
+        if precheck:
+            update(app, status="failed", message=precheck, progress=100,
+                   phase="")
+            bump("failed")
+            return
+
         if is_vm:
             vmid = existing.get("vmid")
             if vmid and qm_status(int(vmid)) is not None:
@@ -3461,8 +3773,15 @@ def main() -> int:
             return
 
         install_url = f"{RAW_BASE}/{ref}/install/{app}-install.sh"
-        install_exists = http_probe(install_url)
-        addon = not install_exists and is_addon(app, ref)
+        try:
+            install_exists = http_probe(install_url)
+            addon = not install_exists and is_addon(app, ref)
+        except ProbeError as exc:
+            update(app, status="failed",
+                   message=f"сеть: не удалось проверить наличие скрипта ({exc})",
+                   progress=100, phase="")
+            bump("failed")
+            return
         if not install_exists and not addon:
             update(app, status="unsupported",
                    message="нет ни install-, ни addon-скрипта в каталоге")
@@ -3478,25 +3797,33 @@ def main() -> int:
                     bump("failed")
                     return
                 reserved_ctids.add(int(ctid))
+            try:
+                net_alloc = reserve_static_ip(int(ctid), containers, reserved_ips)
+            except RuntimeError as exc:
+                update(app, status="failed", message=str(exc),
+                       progress=100, phase="")
+                bump("failed")
+                return
 
         set_current(app, True)
         cb = make_progress(app)
         if addon:
             cb(10, "создание базового контейнера")
-            update(app, status="running", ctid=ctid,
+            update(app, status="running", ctid=ctid, ip=net_alloc["ip"],
                    message="создаём базовый контейнер…", progress=10,
                    phase="создание базового контейнера")
             ok, message = run_base_container(app, ctid, res, ref,
-                                             LOG_DIR / f"{app}.log")
+                                             LOG_DIR / f"{app}.log",
+                                             net_alloc=net_alloc)
             if ok:
                 update(app, message="устанавливаем addon…", phase="установка addon")
                 ok, message = run_addon(app, ctid, ref, LOG_DIR / f"{app}.log",
                                         progress_cb=cb)
         else:
-            update(app, status="running", ctid=ctid, message="создаём контейнер…",
-                   progress=0, phase="подготовка")
+            update(app, status="running", ctid=ctid, ip=net_alloc["ip"],
+                   message="создаём контейнер…", progress=0, phase="подготовка")
             ok, message = run_install(app, ctid, res, ref, LOG_DIR / f"{app}.log",
-                                      progress_cb=cb)
+                                      progress_cb=cb, net_alloc=net_alloc)
         if ok and app == "dockge":
             ok_st, msg_st = ensure_dockge_stacks(ctid, host)
             if not ok_st:
@@ -3510,6 +3837,7 @@ def main() -> int:
                 log_network(app, ctid, ok_ip, ip_info)
                 containers[app] = resolve_entry(app, ctid)
                 save_json(CONTAINERS_FILE, containers)
+                reserved_ips.discard(net_alloc["ip"])
             if app in SHARE_APPS:
                 mount_share(ctid)
                 if app == "qbittorrent":
@@ -3529,11 +3857,13 @@ def main() -> int:
             bump("ok")
             update(app, status="ok", message=message, progress=100, phase="")
         else:
-            ok_clean, clean_msg = cleanup_failed_ct(ctid)
+            ok_clean, clean_msg = cleanup_failed_ct(ctid, net_alloc["ip"])
             if clean_msg:
                 message += "; " + clean_msg
             if not ok_clean:
                 log_engine_note(app, clean_msg)
+            with DATA_LOCK:
+                reserved_ips.discard(net_alloc["ip"])
             bump("failed")
             update(app, status="failed", message=message, progress=100, phase="")
         set_current(app, False)
@@ -3557,10 +3887,15 @@ def main() -> int:
                                  if a.get("id") == app), {})
                 if not known:
                     ctid_bad = item.get("ctid")
+                    ip_bad = item.get("ip")
                     if ctid_bad and pct_status(int(ctid_bad)) is not None:
-                        _, clean_msg = cleanup_failed_ct(int(ctid_bad))
+                        _, clean_msg = cleanup_failed_ct(int(ctid_bad), ip_bad)
                         if clean_msg:
                             clean_note = "; " + clean_msg
+                    if ip_bad:
+                        with DATA_LOCK:
+                            reserved_ips.discard(ip_bad)
+                        clear_neighbor(ip_bad)
                     vmid_bad = item.get("vmid")
                     if vmid_bad and qm_status(int(vmid_bad)) is not None:
                         _, clean_msg = cleanup_failed_vm(int(vmid_bad))

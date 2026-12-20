@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-17T21:12:17+00:00",
+  "generated_at": "2026-12-19T08:37:56+00:00",
   "upstream": {
     "repo": "community-scripts/ProxmoxVE",
     "commit": "bbbcf06",
@@ -15,12 +15,12 @@
     {
       "id": "media",
       "name": "Медиа",
-      "apps": 148
+      "apps": 145
     },
     {
       "id": "files",
       "name": "Файлы и бэкап",
-      "apps": 57
+      "apps": 56
     },
     {
       "id": "home",
@@ -35,12 +35,12 @@
     {
       "id": "dev",
       "name": "Разработка",
-      "apps": 93
+      "apps": 91
     },
     {
       "id": "monitoring",
       "name": "Мониторинг",
-      "apps": 44
+      "apps": 43
     },
     {
       "id": "security",
@@ -50,7 +50,7 @@
     {
       "id": "productivity",
       "name": "Продуктивность",
-      "apps": 182
+      "apps": 179
     },
     {
       "id": "infra",
@@ -120,7 +120,7 @@
         "prowlarr",
         "bazarr",
         "qbittorrent",
-        "jellyseerr"
+        "seerr"
       ],
       "min_ram_gb": 8,
       "recommended_ram_gb": 16,
@@ -129,7 +129,7 @@
       "resources": {
         "cores": 16,
         "ram_mb": 12288,
-        "disk_gb": 48
+        "disk_gb": 52
       }
     },
     {
@@ -482,26 +482,6 @@
         "cores": 1,
         "ram_mb": 256,
         "disk_gb": 1,
-        "estimated": false
-      },
-      "os": "alpine",
-      "os_version": "3.24"
-    },
-    {
-      "id": "alpine-komodo",
-      "name": "Alpine-Komodo",
-      "type": "ct",
-      "upstream": "ct/alpine-komodo.sh",
-      "tags": [
-        "alpine",
-        "docker"
-      ],
-      "group": "dev",
-      "privileged": false,
-      "resources": {
-        "cores": 1,
-        "ram_mb": 1024,
-        "disk_gb": 10,
         "estimated": false
       },
       "os": "alpine",
@@ -1334,21 +1314,6 @@
         "cores": 1,
         "ram_mb": 512,
         "disk_gb": 2,
-        "estimated": true
-      }
-    },
-    {
-      "id": "booklore",
-      "name": "BookLore",
-      "type": "ct",
-      "upstream": "ct/booklore.sh",
-      "tags": [],
-      "group": "productivity",
-      "privileged": false,
-      "resources": {
-        "cores": 2,
-        "ram_mb": 1024,
-        "disk_gb": 8,
         "estimated": true
       }
     },
@@ -4591,21 +4556,6 @@
       }
     },
     {
-      "id": "hister",
-      "name": "Hister",
-      "type": "ct",
-      "upstream": "ct/hister.sh",
-      "tags": [],
-      "group": "productivity",
-      "privileged": false,
-      "resources": {
-        "cores": 2,
-        "ram_mb": 1024,
-        "disk_gb": 8,
-        "estimated": true
-      }
-    },
-    {
       "id": "hivemq",
       "name": "HiveMQ",
       "type": "ct",
@@ -5280,25 +5230,6 @@
       "os_version": "24.04"
     },
     {
-      "id": "jellyseerr",
-      "name": "Jellyseerr",
-      "type": "ct",
-      "upstream": "ct/jellyseerr.sh",
-      "tags": [
-        "media"
-      ],
-      "group": "media",
-      "privileged": false,
-      "resources": {
-        "cores": 4,
-        "ram_mb": 4096,
-        "disk_gb": 8,
-        "estimated": false
-      },
-      "os": "debian",
-      "os_version": "12"
-    },
-    {
       "id": "jenkins",
       "name": "Jenkins",
       "type": "ct",
@@ -5597,7 +5528,7 @@
       "resources": {
         "cores": 4,
         "ram_mb": 8192,
-        "disk_gb": 20,
+        "disk_gb": 35,
         "estimated": false
       }
     },
@@ -6221,21 +6152,6 @@
         "ram_mb": 512,
         "disk_gb": 4,
         "estimated": false
-      }
-    },
-    {
-      "id": "litellm",
-      "name": "LiteLLM",
-      "type": "ct",
-      "upstream": "ct/litellm.sh",
-      "tags": [],
-      "group": "dev",
-      "privileged": false,
-      "resources": {
-        "cores": 2,
-        "ram_mb": 1024,
-        "disk_gb": 8,
-        "estimated": true
       }
     },
     {
@@ -6970,21 +6886,6 @@
       }
     },
     {
-      "id": "minio",
-      "name": "MinIO",
-      "type": "ct",
-      "upstream": "ct/minio.sh",
-      "tags": [],
-      "group": "files",
-      "privileged": false,
-      "resources": {
-        "cores": 2,
-        "ram_mb": 1024,
-        "disk_gb": 8,
-        "estimated": true
-      }
-    },
-    {
       "id": "minthcm",
       "name": "MintHCM",
       "type": "ct",
@@ -7105,21 +7006,6 @@
         "ram_mb": 2048,
         "disk_gb": 8,
         "estimated": false
-      }
-    },
-    {
-      "id": "musicseerr",
-      "name": "MusicSeerr",
-      "type": "ct",
-      "upstream": "ct/musicseerr.sh",
-      "tags": [],
-      "group": "media",
-      "privileged": false,
-      "resources": {
-        "cores": 2,
-        "ram_mb": 1024,
-        "disk_gb": 8,
-        "estimated": true
       }
     },
     {
@@ -8568,23 +8454,6 @@
         "documentation"
       ],
       "group": "productivity",
-      "privileged": false,
-      "resources": {
-        "cores": 2,
-        "ram_mb": 4096,
-        "disk_gb": 8,
-        "estimated": false
-      }
-    },
-    {
-      "id": "overseerr",
-      "name": "Overseerr",
-      "type": "ct",
-      "upstream": "ct/overseerr.sh",
-      "tags": [
-        "media"
-      ],
-      "group": "media",
       "privileged": false,
       "resources": {
         "cores": 2,
@@ -10148,24 +10017,6 @@
       }
     },
     {
-      "id": "rwmarkable",
-      "name": "rwMarkable",
-      "type": "ct",
-      "upstream": "ct/rwmarkable.sh",
-      "tags": [
-        "notes",
-        "tasks"
-      ],
-      "group": "productivity",
-      "privileged": false,
-      "resources": {
-        "cores": 2,
-        "ram_mb": 3072,
-        "disk_gb": 6,
-        "estimated": false
-      }
-    },
-    {
       "id": "sabnzbd",
       "name": "SABnzbd",
       "type": "ct",
@@ -10232,23 +10083,6 @@
         "cores": 4,
         "ram_mb": 8192,
         "disk_gb": 20,
-        "estimated": false
-      }
-    },
-    {
-      "id": "netvisor",
-      "name": "Scanopy",
-      "type": "ct",
-      "upstream": "ct/netvisor.sh",
-      "tags": [
-        "analytics"
-      ],
-      "group": "monitoring",
-      "privileged": false,
-      "resources": {
-        "cores": 2,
-        "ram_mb": 4096,
-        "disk_gb": 6,
         "estimated": false
       }
     },
@@ -10591,7 +10425,7 @@
       "resources": {
         "cores": 1,
         "ram_mb": 512,
-        "disk_gb": 2,
+        "disk_gb": 4,
         "estimated": false
       }
     },
@@ -13490,8 +13324,8 @@
     }
   ],
   "stats": {
-    "apps": 746,
-    "skipped": 21,
-    "estimated": 39
+    "apps": 736,
+    "skipped": 31,
+    "estimated": 34
   }
 }

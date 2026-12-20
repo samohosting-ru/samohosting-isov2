@@ -115,7 +115,7 @@ default_credentials
 | Пресет | Состав |
 |---|---|
 | Домашняя лаборатория | `adguard`, `immich`, `jellyfin`, `uptimekuma` + дашборд `homepage` |
-| Медиа-сервер | `jellyfin`, `sonarr`, `radarr`, `prowlarr`, `bazarr`, `qbittorrent`, `jellyseerr` |
+| Медиа-сервер | `jellyfin`, `sonarr`, `radarr`, `prowlarr`, `bazarr`, `qbittorrent`, `seerr` |
 | Разработчик | `forgejo`, `coder`, `postgresql`, `grafana` |
 
 Замечания: `filebrowser` из PROJECT_DESCRIPTION в upstream больше нет (есть `fileflows`);

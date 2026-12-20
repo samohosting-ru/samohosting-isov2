@@ -22,6 +22,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 LOCAL_APPS = ROOT / "catalog/local-apps.toml"
+OVERRIDES = ROOT / "catalog/overrides.toml"
 
 # Базовые ОС-шаблоны: это не приложения, а пустые системы.
 SKIP_CT_EXACT = {
@@ -165,6 +166,18 @@ def group_for(tags: list[str], groups: list[dict]) -> str:
     return "other"
 
 
+def has_ct_install_source(upstream: Path, slug: str) -> bool:
+    """У CT-приложения в upstream есть установочный или addon-скрипт.
+
+    В Community Scripts ``ct/<slug>.sh`` — обёртка; сама установка лежит в
+    ``install/<slug>-install.sh``, а addon-приложения ставятся через
+    ``tools/addon/<slug>.sh``. Если нет ни одного — это tombstone/удалённое
+    приложение, в каталог оно попадать не должно.
+    """
+    return ((upstream / "install" / f"{slug}-install.sh").is_file()
+            or (upstream / "tools" / "addon" / f"{slug}.sh").is_file())
+
+
 def discover(upstream: Path, groups: list[dict]) -> tuple[list[dict], list[str]]:
     apps: list[dict] = []
     skipped: list[str] = []
@@ -175,6 +188,9 @@ def discover(upstream: Path, groups: list[dict]) -> tuple[list[dict], list[str]]
             if kind == "ct":
                 if slug in SKIP_CT_EXACT or slug.startswith(SKIP_CT_PREFIX):
                     skipped.append(f"{kind}/{slug}")
+                    continue
+                if not has_ct_install_source(upstream, slug):
+                    skipped.append(f"{kind}/{slug} (нет install/addon)")
                     continue
             elif slug in SKIP_VM_EXACT:
                 skipped.append(f"{kind}/{slug}")
@@ -256,6 +272,56 @@ def load_local_apps(path: Path) -> list[dict]:
     return apps
 
 
+def load_overrides(path: Path) -> list[dict]:
+    """Точечные правки ресурсов/флагов поверх upstream-скриптов."""
+    if not path.is_file():
+        return []
+    data = tomllib.loads(path.read_text())
+    return list(data.get("app", []))
+
+
+def apply_overrides(apps: list[dict], overrides: list[dict]) -> list[str]:
+    """Применить overrides.toml к списку приложений, вернуть проблемы."""
+    problems: list[str] = []
+    by_id = {app["id"]: app for app in apps}
+    for item in overrides:
+        app_id = str(item.get("id") or "").strip()
+        if not app_id:
+            problems.append("overrides.toml: запись без id")
+            continue
+        app = by_id.get(app_id)
+        if app is None:
+            problems.append(f"overrides.toml: нет приложения {app_id}")
+            continue
+        applied = False
+        for field, minimum, maximum in (
+            ("cores", 1, 64), ("ram_mb", 128, 262144), ("disk_gb", 1, 4096),
+        ):
+            if field not in item:
+                continue
+            value = item[field]
+            if not isinstance(value, int) or isinstance(value, bool):
+                problems.append(f"overrides.toml/{app_id}: {field} не число")
+                continue
+            if not minimum <= value <= maximum:
+                problems.append(
+                    f"overrides.toml/{app_id}: {field}={value} вне "
+                    f"диапазона {minimum}..{maximum}")
+                continue
+            app["resources"][field] = value
+            applied = True
+        if "privileged" in item:
+            value = item["privileged"]
+            if not isinstance(value, bool):
+                problems.append(f"overrides.toml/{app_id}: privileged не bool")
+            else:
+                app["privileged"] = value
+                applied = True
+        if not applied:
+            problems.append(f"overrides.toml/{app_id}: нет применимых полей")
+    return problems
+
+
 def validate(apps: list[dict], groups: list[dict]) -> list[str]:
     problems: list[str] = []
     ids = [app["id"] for app in apps]
@@ -282,7 +348,10 @@ def preset_totals(presets: list[dict], apps_by_id: dict[str, dict]) -> None:
     for preset in presets:
         totals = {"cores": 0, "ram_mb": 0, "disk_gb": 0}
         for app_id in preset["apps"]:
-            app = apps_by_id[app_id]
+            app = apps_by_id.get(app_id)
+            if app is None:
+                # Проблема уже зафиксирована в load_presets().
+                continue
             for key in totals:
                 totals[key] += app["resources"][key]
         preset["resources"] = totals
@@ -293,6 +362,7 @@ def main() -> int:
     parser.add_argument("--upstream", default="/tmp/opencode/ProxmoxVE")
     parser.add_argument("--out", default=str(ROOT / "catalog/snapshot/catalog.json"))
     parser.add_argument("--presets", default=str(ROOT / "catalog/presets.toml"))
+    parser.add_argument("--overrides", default=str(OVERRIDES))
     parser.add_argument("--mapping", default=str(ROOT / "catalog/mapping/groups.yaml"))
     parser.add_argument("--strict", action="store_true")
     args = parser.parse_args()
@@ -304,7 +374,8 @@ def main() -> int:
     groups = load_groups(Path(args.mapping))
     apps, skipped = discover(upstream, groups)
     apps.extend(load_local_apps(LOCAL_APPS))
-    problems = validate(apps, groups)
+    problems = apply_overrides(apps, load_overrides(Path(args.overrides)))
+    problems.extend(validate(apps, groups))
 
     apps_by_id = {app["id"]: app for app in apps}
     presets, preset_problems = load_presets(Path(args.presets), set(apps_by_id))
