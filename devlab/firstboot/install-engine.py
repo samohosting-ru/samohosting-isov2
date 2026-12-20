@@ -1636,8 +1636,32 @@ ADDON_TRANSIENT_MARKERS = (
     "curl: (35)", "curl: (28)", "curl: (6)", "curl: (7)", "curl: (56)",
     "tls connect error", "unexpected eof", "connection timed out",
     "temporary failure", "could not resolve", "failed to connect",
-    "operation timed out", "ssl routines",
+    "operation timed out", "ssl routines", "eof", "connection reset",
+    "failed to authorize", "failed to fetch anonymous token",
+    "auth.docker.io", "registry-1.docker.io", "tls handshake timeout",
+    "i/o timeout",
 )
+
+# Маркеры частичной установки addon: если файл уже есть, при повторе
+# отвечаем "нет" на Uninstall и "да" на Update вместо повторного Install.
+ADDON_INSTALL_MARKERS = {
+    "dockge": "/opt/dockge/compose.yaml",
+    "runtipi": "/opt/runtipi",
+    "dokploy": "/etc/dokploy",
+    "komodo": "/opt/komodo",
+}
+
+
+def addon_stdin(app: str, ctid: int) -> str:
+    marker = ADDON_INSTALL_MARKERS.get(app)
+    if marker:
+        exists = subprocess.run(
+            ["pct", "exec", str(ctid), "--", "test", "-e", marker],
+            capture_output=True, timeout=15,
+        )
+        if exists.returncode == 0:
+            return "\ny\n"
+    return "y\ny\n"
 
 
 def run_addon(app: str, ctid: int, ref: str, log_path: Path,
@@ -1653,10 +1677,10 @@ def run_addon(app: str, ctid: int, ref: str, log_path: Path,
     result = None
     attempts = 0
     with log_path.open("a", encoding="utf-8") as log:
-        for attempt in range(1, 4):
+        for attempt in range(1, 5):
             attempts = attempt
             offset = log_path.stat().st_size
-            log.write(f"\n# {now()} addon {url} (попытка {attempt}/3)\n")
+            log.write(f"\n# {now()} addon {url} (попытка {attempt}/4)\n")
             log.flush()
             cmd = (
                 "rm -f /tmp/addon.sh; "
@@ -1669,7 +1693,7 @@ def run_addon(app: str, ctid: int, ref: str, log_path: Path,
                 result = subprocess.run(
                     ["timeout", "-k", "10", str(INSTALL_TIMEOUT),
                      "pct", "exec", str(ctid), "--", "bash", "-c", cmd],
-                    input="y\ny\n", text=True, stdout=log,
+                    input=addon_stdin(app, ctid), text=True, stdout=log,
                     stderr=subprocess.STDOUT, timeout=INSTALL_TIMEOUT + 30,
                     env=env,
                 )
@@ -1693,11 +1717,11 @@ def run_addon(app: str, ctid: int, ref: str, log_path: Path,
                 pass
             transient = any(marker in segment
                             for marker in ADDON_TRANSIENT_MARKERS)
-            if attempt < 3 and transient:
-                log.write(f"\n# сетевая ошибка addon (попытка {attempt}/3), "
-                          "повтор через 5 с\n")
+            if attempt < 4 and transient:
+                log.write(f"\n# сетевая ошибка addon (попытка {attempt}/4), "
+                          "повтор через 8 с\n")
                 log.flush()
-                time.sleep(5)
+                time.sleep(8)
                 continue
             break
 
@@ -2338,17 +2362,28 @@ def ensure_samba_compose(ctid: int) -> tuple[bool, str, bool]:
 def start_samba_stack(ctid: int) -> tuple[bool, str]:
     env = os.environ.copy()
     proxy_env(env)
-    try:
-        up = subprocess.run(
-            ["pct", "exec", str(ctid), "--", "bash", "-c",
-             f"cd {SAMBA_STACK_DIR} && docker compose up -d --quiet-pull"],
-            capture_output=True, text=True, timeout=900, env=env,
-        )
-    except subprocess.TimeoutExpired:
-        return False, "SMB: таймаут запуска Samba"
-    if up.returncode != 0:
+    last_error = ""
+    for attempt in range(1, 4):
+        try:
+            up = subprocess.run(
+                ["pct", "exec", str(ctid), "--", "bash", "-c",
+                 f"cd {SAMBA_STACK_DIR} && docker compose up -d --quiet-pull"],
+                capture_output=True, text=True, timeout=900, env=env,
+            )
+        except subprocess.TimeoutExpired:
+            return False, "SMB: таймаут запуска Samba"
+        if up.returncode == 0:
+            break
         tail = (up.stderr or up.stdout)[-400:]
-        return False, "SMB: docker compose: " + clean_error(tail)
+        last_error = clean_error(tail)
+        low = tail.lower()
+        if attempt < 3 and any(marker in low
+                               for marker in ADDON_TRANSIENT_MARKERS):
+            time.sleep(5)
+            continue
+        return False, "SMB: docker compose: " + last_error
+    else:
+        return False, "SMB: docker compose: " + last_error
 
     for _ in range(40):
         if samba_stack_running(ctid):
