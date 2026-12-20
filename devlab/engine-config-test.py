@@ -148,6 +148,15 @@ def main() -> int:
     assert engine.transient_failure("Git DNS:github.com:(  ✖ )")
     assert not engine.transient_failure("Error: App: Unsupported OS")
 
+    # Делители блоков файла доступов: ширина фиксированная, заголовок по центру.
+    for title in ("SMB", "ONLYOFFICE", "ПАРОЛИ.НЕ-ЗАБЫВАЕМ-СМЕНИТЬ"):
+        divider = engine.credential_divider(title)
+        assert len(divider) == engine.CREDENTIAL_DIVIDER_WIDTH, divider
+        assert divider.startswith("-") and divider.endswith("-"), divider
+        pos = divider.index(title)
+        left, right = pos, len(divider) - pos - len(title)
+        assert abs(left - right) <= 1, (left, right, divider)
+
     # OnlyOffice: порт 8083, URL, правка .env nextExplorer и файл доступов.
     assert engine.APP_PORTS["onlyoffice"] == 8083
     assert engine.onlyoffice_url({"ip": "192.168.1.213"}) == \
@@ -202,6 +211,9 @@ def main() -> int:
             cred_text = engine.CREDENTIALS_PUBLIC_TXT.read_text()
             assert ("ONLYOFFICE: URL http://192.168.1.213:8083 / "
                     "JWT-секрет a0ca03926d2af95d6745694bf8a4efc5") in cred_text
+            for heading in ("ПАРОЛИ.НЕ-ЗАБЫВАЕМ-СМЕНИТЬ", "SMB", "ONLYOFFICE"):
+                assert any(line == engine.credential_divider(heading)
+                           for line in cred_text.splitlines()), heading
             assert "pct stop 208" in cred_text
             assert "pct exec 205 -- systemctl restart nextexplorer" in cred_text
             parsed = engine.read_credentials()

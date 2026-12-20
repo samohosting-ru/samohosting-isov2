@@ -790,9 +790,26 @@ def samba_dockge_url() -> str:
     return "http://<samba-ct-ip>:5001/compose/samba"
 
 
+CREDENTIAL_DIVIDER_WIDTH = 100
+
+
+def credential_divider(title: str, width: int = CREDENTIAL_DIVIDER_WIDTH) -> str:
+    """Делитель блока с заголовком по центру строки фиксированной ширины."""
+    title = title.strip()
+    if len(title) + 2 > width:
+        title = title[:max(0, width - 2)]
+    left = (width - len(title)) // 2
+    right = width - len(title) - left
+    return "-" * left + title + "-" * right
+
+
 def write_credentials(creds: dict) -> None:
     """Пишет единственный файл доступов (без дублей и служебного текста)."""
-    lines = ["Доступы Proxmox Samohosting Edition v 2.0", ""]
+    lines = [
+        "Доступы Proxmox Samohosting Edition v 2.0",
+        "",
+        credential_divider("ПАРОЛИ.НЕ-ЗАБЫВАЕМ-СМЕНИТЬ"),
+    ]
     for app in CREDENTIAL_ORDER:
         item = creds.get(app)
         if app == "onlyoffice":
@@ -815,6 +832,7 @@ def write_credentials(creds: dict) -> None:
         lines.append(line)
     lines += [
         "",
+        credential_divider("SMB"),
         "Для подключения SMB к PVE-хосту используйте логин и пароль из строки SMB Share.",
         "На PVE-хосте для подключения SMB создан сервис selfhost-smb-mount.service.",
         f"Сменить логин/пароль SMB на PVE-хосте: nano {CREDENTIALS_PUBLIC_TXT}",
@@ -829,6 +847,7 @@ def write_credentials(creds: dict) -> None:
     if isinstance(oo, dict) and oo.get("url") and oo.get("secret"):
         lines += [
             "",
+            credential_divider("ONLYOFFICE"),
             "ONLYOFFICE — сервер документов; URL и JWT-секрет выше можно",
             "использовать для подключения других приложений",
             "(переменные ONLYOFFICE_URL и ONLYOFFICE_SECRET).",
