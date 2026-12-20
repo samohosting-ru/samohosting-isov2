@@ -249,7 +249,8 @@ Samba и Dockge — **два разных контейнера**: CT203 `dockge-
 
 - L4: холодная установка PVE — **12/12**, установка 172 с.
 - L3: базовый пресет — **9/9 ok, failed 0**, время **14 мин 35 с**,
-  `e2e-preset.sh` — **53/53 проверок** (CT 200–208: uptimekuma, jellyfin,
+  `e2e-preset.sh` — **63/63 проверок** (включая проверки IP-блока credentials;
+  CT 200–208: uptimekuma, jellyfin,
   runtipi, dockge, samba, nextexplorer, onlyoffice, qbittorrent, dashy).
 - OnlyOffice: CT206 `http://192.168.1.207:8083`, `/healthcheck` → `true`;
   `containers.json` хранит URL с портом; `.env` nextExplorer содержит
@@ -268,7 +269,7 @@ Samba и Dockge — **два разных контейнера**: CT203 `dockge-
 `/mnt/nextExplorer_CT_local_folder` (volume приложения в CT205).
 qBittorrent пишет загрузки в `/mnt/smb_share`; дашборд — 88 ссылок: SAMBA →
 `http://192.168.1.205:5001/compose/samba` (Dockge Samba-CT), «SMB Share (сеть)» →
-`smb://192.168.1.205/smb_share`, «Пароли и доступы» →
+`smb://192.168.1.205/smb_share`, «Пароли и IP-адреса» →
 `/open/credentials/credentials.txt` (nextExplorer); Uptime Kuma — 9 мониторов.
 
 Доступы: единственный `/mnt/credentials/credentials.txt` (qBittorrent, Uptime Kuma,
@@ -515,7 +516,7 @@ bash devlab/install-matrix.sh --app jellyfin
 - L0: зелёный (`catalog/build.py --strict`, в снапшоте 736 приложений включая локальный Samba).
 - L1: зелёный (`devlab/ui-test.sh`, 22/22: меню из 3 пунктов, без веб-заглушки, кнопка «Установить» в «Выбранном»).
 - L3: зелёный: чистый E2E на фирменном пресете из 9 приложений (с `onlyoffice`) —
-  9/9 сервисов, 0 ошибок, 14 мин 35 с, 53/53 проверок `e2e-preset.sh`; все HTTP-ссылки
+  9/9 сервисов, 0 ошибок, 14 мин 35 с, 63/63 проверок `e2e-preset.sh`; все HTTP-ссылки
   отвечают, credentials, SMB-порт, автоматическая связка OnlyOffice + nextExplorer
   (`PUBLIC_URL`, `ONLYOFFICE_URL/SECRET/LANG/FORCE_SAVE`, `onlyoffice.enabled=true`)
   и скачивание `.docx` Document Server по подписанному токену (200) подтверждены.

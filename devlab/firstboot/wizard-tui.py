@@ -1163,7 +1163,11 @@ def draw_install(scr, preset, catalog, facts, state, cancel_pending=False):
         label = labels.get(status, status)
         if status == "running" and entry.get("progress"):
             label += f" {entry['progress']}%"
-        text = f"{name[:24]:<24} {label}"
+        ip = str(entry.get("ip") or "").strip()
+        if ip and status in ("ok", "skipped"):
+            text = f"{name[:24]:<24} {label:<10} {ip}"
+        else:
+            text = f"{name[:24]:<24} {label}"
         if entry.get("message") and status == "failed":
             text += "  " + entry["message"][: max(0, w - len(text) - 6)]
         line(y, "  " + text, attr)
@@ -1197,7 +1201,7 @@ def draw_install(scr, preset, catalog, facts, state, cancel_pending=False):
                      if entry.get("status") == "unsupported"]
             line(h - 5, "  Пропущены: " + ", ".join(names)[: w - 20], a_warn())
         elif state.get("credentials"):
-            line(h - 5, "  Пароли и доступы: раздел на дашборде (nextExplorer)", a_gray())
+            line(h - 5, "  Пароли и IP-адреса сервисов: раздел на дашборде (nextExplorer)", a_gray())
         if summary.get("failed") and not cancelled:
             line(h - 3, "  Повторите установку из главного меню.", a_warn())
             line(h - 2, "  Обсудить ошибки: https://forum.samohosting.ru", a_warn())

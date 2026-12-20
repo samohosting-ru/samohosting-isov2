@@ -102,6 +102,21 @@ def test_tui_button() -> None:
     tui.draw_install_debug(scr, preset, catalog, state, 0,
                            cancel_pending=True)
     assert "Отмена установки" in "\n".join(scr.lines)
+    done = {
+        "name": "test", "running": False, "progress": 100,
+        "started_at": "2026-12-20T10:00:00+00:00",
+        "finished_at": "2026-12-20T10:01:00+00:00",
+        "summary": {"ok": 1, "failed": 0, "skipped": 0, "cancelled": 0,
+                    "unsupported": 0},
+        "apps": [{"id": "foo", "status": "ok", "message": "",
+                  "ip": "192.168.1.201"}],
+        "links": {}, "credentials": [{"app": "foo"}],
+    }
+    scr = FakeScreen()
+    tui.draw_install(scr, preset, catalog, {}, done)
+    text = "\n".join(scr.lines)
+    assert "192.168.1.201" in text, text
+    assert "Пароли и IP-адреса сервисов" in text, text
     print("cancel tui: ok")
 
 

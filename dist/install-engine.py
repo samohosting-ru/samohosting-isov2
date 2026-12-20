@@ -803,7 +803,16 @@ def credential_divider(title: str, width: int = CREDENTIAL_DIVIDER_WIDTH) -> str
     return "-" * left + title + "-" * right
 
 
-def write_credentials(creds: dict) -> None:
+def credential_ip_sort_key(ip: str) -> tuple:
+    """Ключ сортировки IP-адресов по октетам (нечисловые — в конец)."""
+    parts = []
+    for part in str(ip).split("."):
+        parts.append(int(part) if part.isdigit() else 999)
+    return tuple(parts)
+
+
+def write_credentials(creds: dict, containers: dict | None = None,
+                      catalog: dict | None = None) -> None:
     """Пишет единственный файл доступов (без дублей и служебного текста)."""
     lines = [
         "Доступы Proxmox Samohosting Edition v 2.0",
@@ -878,6 +887,40 @@ def write_credentials(creds: dict) -> None:
                 "4. Перезапустите nextExplorer:",
                 f"   pct exec {ne_ctid} -- systemctl restart nextexplorer",
             ]
+    if containers is None:
+        try:
+            containers = load_json(CONTAINERS_FILE, {})
+        except Exception:
+            containers = {}
+    if catalog is None:
+        try:
+            catalog = load_json(CATALOG_FILE, {})
+        except Exception:
+            catalog = {}
+    catalog_names = {
+        app.get("id"): app.get("name")
+        for app in (catalog or {}).get("apps", [])
+        if isinstance(app, dict) and app.get("id") and app.get("name")
+    }
+    ip_entries = []
+    for app_id, info in (containers or {}).items():
+        if not isinstance(info, dict):
+            continue
+        ip = str(info.get("ip") or "").strip()
+        if not ip:
+            continue
+        name = (catalog_names.get(app_id) or CREDENTIAL_NAMES.get(app_id)
+                or app_id)
+        ip_entries.append((name, ip))
+    ip_entries.sort(key=lambda item: (credential_ip_sort_key(item[1]),
+                                      item[0].lower()))
+    if ip_entries:
+        lines += [
+            "",
+            credential_divider("РЕКОМЕНДУЕМЫЕ IP-АДРЕСА"),
+            "Рекомендуем закрепить на вашем сетевом оборудовании следующие адреса:",
+        ]
+        lines += [f"{name} — {ip}" for name, ip in ip_entries]
     content = "\n".join(lines).rstrip() + "\n"
     ensure_credentials_dir()
     tmp = CREDENTIALS_PUBLIC_TXT.with_suffix(".tmp")
@@ -3422,7 +3465,7 @@ def provision_credentials(containers: dict, catalog: dict | None = None) -> list
     for key in list(creds):
         if key not in allowed:
             del creds[key]
-    write_credentials(creds)
+    write_credentials(creds, containers, catalog)
     return credential_entries(creds, containers, catalog)
 
 
@@ -3811,8 +3854,8 @@ def configure_dashy(dashy_ctid: int, containers: dict, host_ip: str,
         cred_url = next_url.rstrip("/") + "/open/credentials/credentials.txt"
         if cred_url not in used:
             extra.append({
-                "title": "Пароли и доступы",
-                "description": "логины и пароли созданных приложений",
+                "title": "Пароли и IP-адреса",
+                "description": "логины, пароли и IP-адреса сервисов",
                 "icon": "fas fa-key",
                 "url": cred_url,
                 "target": "newtab",
@@ -4101,6 +4144,7 @@ def main() -> int:
                 else:
                     suffix += f"; {msg_m}"
                 update(app, status="skipped", ctid=int(ctid),
+                       ip=samba_ip,
                        message=f"уже установлен (CT {ctid}){suffix}")
                 bump("skipped")
                 return
@@ -4134,7 +4178,7 @@ def main() -> int:
                 if not ok_m:
                     log_engine_note("samba", msg_m)
                 bump("ok")
-                update(app, status="ok",
+                update(app, status="ok", ip=samba_ip,
                        message=f"общая папка SMB: {smb_url}; {msg_m}",
                        progress=100, phase="")
             else:
@@ -4165,10 +4209,12 @@ def main() -> int:
         if is_vm:
             vmid = existing.get("vmid")
             if vmid and qm_status(int(vmid)) is not None:
+                entry = resolve_vm_entry(app, int(vmid))
                 with DATA_LOCK:
-                    containers[app] = resolve_vm_entry(app, int(vmid))
+                    containers[app] = entry
                     save_json(CONTAINERS_FILE, containers)
                 update(app, status="skipped", vmid=int(vmid),
+                       ip=entry.get("ip"),
                        message=f"уже установлен (VM {vmid})")
                 bump("skipped")
                 return
@@ -4200,11 +4246,13 @@ def main() -> int:
             if ok and CANCEL.is_set():
                 raise InstallCancelled()
             if ok:
+                entry = resolve_vm_entry(app, int(vmid))
                 with DATA_LOCK:
-                    containers[app] = resolve_vm_entry(app, int(vmid))
+                    containers[app] = entry
                     save_json(CONTAINERS_FILE, containers)
                 bump("ok")
-                update(app, status="ok", message=message, progress=100, phase="")
+                update(app, status="ok", ip=entry.get("ip"), message=message,
+                       progress=100, phase="")
             else:
                 ok_clean, clean_msg = cleanup_failed_vm(int(vmid))
                 if clean_msg:
@@ -4221,7 +4269,8 @@ def main() -> int:
             with DATA_LOCK:
                 ok_ip, ip_info = assign_static_ip(int(ctid), containers)
                 log_network(app, int(ctid), ok_ip, ip_info)
-                containers[app] = resolve_entry(app, int(ctid))
+                entry = resolve_entry(app, int(ctid))
+                containers[app] = entry
                 save_json(CONTAINERS_FILE, containers)
             if app in SHARE_APPS:
                 mount_share(int(ctid))
@@ -4251,6 +4300,7 @@ def main() -> int:
                     return
                 extra_msg = "; " + msg_st
             update(app, status="skipped", ctid=int(ctid),
+                   ip=entry.get("ip"),
                    message=f"уже установлен (CT {ctid}){extra_msg}")
             bump("skipped")
             return
@@ -4349,7 +4399,8 @@ def main() -> int:
             with DATA_LOCK:
                 ok_ip, ip_info = assign_static_ip(ctid, containers)
                 log_network(app, ctid, ok_ip, ip_info)
-                containers[app] = resolve_entry(app, ctid)
+                entry = resolve_entry(app, ctid)
+                containers[app] = entry
                 save_json(CONTAINERS_FILE, containers)
                 reserved_ips.discard(net_alloc["ip"])
             if app in SHARE_APPS:
@@ -4369,7 +4420,8 @@ def main() -> int:
                     log_engine_note(app, msg_nc)
                 message += "; " + msg_nc
             bump("ok")
-            update(app, status="ok", message=message, progress=100, phase="")
+            update(app, status="ok", ip=entry.get("ip"), message=message,
+                   progress=100, phase="")
         else:
             ok_clean, clean_msg = cleanup_failed_ct(ctid, net_alloc["ip"])
             if clean_msg:

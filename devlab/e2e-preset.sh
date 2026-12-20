@@ -125,6 +125,16 @@ except Exception:
 add("credentials_title", "Proxmox Samohosting Edition v 2.0" in cred)
 add("credentials_smb_note", "selfhost-smb-mount.service" in cred and "nano /mnt/credentials/credentials.txt" in cred)
 add("credentials_smb_line", "SMB Share:" in cred)
+add("credentials_ip_note",
+    "РЕКОМЕНДУЕМЫЕ IP-АДРЕСА" in cred
+    and "Рекомендуем закрепить на вашем сетевом оборудовании следующие адреса:" in cred)
+for app in apps:
+    app_ip = ((containers.get(app) or {}).get("ip") or "").strip()
+    if not app_ip:
+        continue
+    ip_lines = [ln.strip() for ln in cred.splitlines()
+                if ln.strip().endswith("— " + app_ip)]
+    add(f"credentials_ip:{app}", bool(ip_lines), app_ip)
 # nextExplorer local folder in its CT
 ne = (containers.get("nextexplorer") or {}).get("ctid")
 if ne:

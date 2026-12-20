@@ -192,7 +192,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="onlyoffice-test-") as tmp:
         tmp_path = Path(tmp)
         saved = (engine.CREDENTIALS_HOST_DIR, engine.CREDENTIALS_PUBLIC_TXT,
-                 engine.CONTAINERS_FILE)
+                 engine.CONTAINERS_FILE, engine.CATALOG_FILE)
         try:
             engine.CREDENTIALS_HOST_DIR = tmp_path
             engine.CREDENTIALS_PUBLIC_TXT = tmp_path / "credentials.txt"
@@ -203,6 +203,11 @@ def main() -> int:
                 "nextexplorer": {"ctid": 205, "ip": "192.168.1.206",
                                  "url": "http://192.168.1.206:3000"},
             }))
+            engine.CATALOG_FILE = tmp_path / "catalog.json"
+            engine.CATALOG_FILE.write_text(json.dumps({"apps": [
+                {"id": "onlyoffice", "name": "ONLYOFFICE"},
+                {"id": "nextexplorer", "name": "nextExplorer"},
+            ]}))
             engine.write_credentials({"onlyoffice": {
                 "app": "onlyoffice", "name": "ONLYOFFICE",
                 "url": "http://192.168.1.213:8083",
@@ -211,9 +216,18 @@ def main() -> int:
             cred_text = engine.CREDENTIALS_PUBLIC_TXT.read_text()
             assert ("ONLYOFFICE: URL http://192.168.1.213:8083 / "
                     "JWT-секрет a0ca03926d2af95d6745694bf8a4efc5") in cred_text
-            for heading in ("ПАРОЛИ.НЕ-ЗАБЫВАЕМ-СМЕНИТЬ", "SMB", "ONLYOFFICE"):
+            for heading in ("ПАРОЛИ.НЕ-ЗАБЫВАЕМ-СМЕНИТЬ", "SMB", "ONLYOFFICE",
+                            "РЕКОМЕНДУЕМЫЕ IP-АДРЕСА"):
                 assert any(line == engine.credential_divider(heading)
                            for line in cred_text.splitlines()), heading
+            assert ("Рекомендуем закрепить на вашем сетевом оборудовании "
+                    "следующие адреса:") in cred_text
+            assert "nextExplorer — 192.168.1.206" in cred_text
+            assert "ONLYOFFICE — 192.168.1.213" in cred_text
+            assert cred_text.index("nextExplorer — 192.168.1.206") < \
+                cred_text.index("ONLYOFFICE — 192.168.1.213")
+            assert engine.credential_ip_sort_key("192.168.1.99") < \
+                engine.credential_ip_sort_key("192.168.1.201")
             assert "pct stop 208" in cred_text
             assert "pct exec 205 -- systemctl restart nextexplorer" in cred_text
             parsed = engine.read_credentials()
@@ -221,7 +235,7 @@ def main() -> int:
             assert parsed["onlyoffice"]["secret"] == "a0ca03926d2af95d6745694bf8a4efc5"
         finally:
             (engine.CREDENTIALS_HOST_DIR, engine.CREDENTIALS_PUBLIC_TXT,
-             engine.CONTAINERS_FILE) = saved
+             engine.CONTAINERS_FILE, engine.CATALOG_FILE) = saved
 
     print("engine-config: ok")
     return 0
