@@ -31,6 +31,14 @@ RAW_BASE = "https://raw.githubusercontent.com/community-scripts/ProxmoxVE"
 CORE_URL = os.environ.get("SELFHOST_CORE_URL", "https://raw.githubusercontent.com/community-scripts/core/6b1b68b60ce0bac79e7336454f4d04f7cbfb7e32")
 DIAGNOSTICS_FILE = Path("/usr/local/community-scripts/diagnostics")
 HELPER_BIN_DIR = Path("/opt/samohosting_installer/bin")
+CURL_HOME_DIR = HELPER_BIN_DIR / "curl-home"
+# Конфиг для curl, который наследуют upstream-скрипты: при обрывах TLS/сети
+# (curl error 35/28/56) скачивание повторяется, а не валит установку.
+CURL_RC = """retry = 4
+retry-all-errors
+retry-delay = 2
+connect-timeout = 15
+"""
 WHIPTAIL_STUB = r"""#!/bin/bash
 # Заглушка whiptail для неинтерактивной автоустановки Community Scripts.
 # Предупреждения/msgbox просто закрываем, на вопрос о диагностике отвечаем "нет",
@@ -1208,14 +1216,22 @@ def ensure_noninteractive_tools() -> None:
         if not stub.exists() or stub.read_text() != WHIPTAIL_STUB:
             stub.write_text(WHIPTAIL_STUB, encoding="utf-8")
             stub.chmod(0o755)
+        CURL_HOME_DIR.mkdir(parents=True, exist_ok=True)
+        curl_rc = CURL_HOME_DIR / ".curlrc"
+        if not curl_rc.exists() or curl_rc.read_text() != CURL_RC:
+            curl_rc.write_text(CURL_RC, encoding="utf-8")
+            curl_rc.chmod(0o644)
     except OSError:
         pass
 
 
 def helper_env() -> dict:
+    # Повторы при обрывах TLS/сети: прямой GitHub периодически даёт curl (35).
     env = os.environ.copy()
     path = env.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
     env["PATH"] = f"{HELPER_BIN_DIR}:{path}"
+    env["CURL_HOME"] = str(CURL_HOME_DIR)
+    env["CURL_HOME"] = str(CURL_HOME_DIR)
     # Штатный ответ community-scripts/core на запрос запуска внешнего
     # установщика (Pi-hole, npm и т.п.): иначе helper ждёт ввод в stdin.
     env["var_external_installer"] = "yes"
@@ -1580,7 +1596,8 @@ def run_base_container(app: str, ctid: int, res: dict, ref: str,
                     ["timeout", "-k", "10", str(INSTALL_TIMEOUT),
                      "bash", "-c",
                      f'rm -f /tmp/selfhost-base-{app}.sh; '
-                     f'curl -fsSL --retry 3 --connect-timeout 10 --max-time 120 '
+                     f'curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 '
+                     f'--connect-timeout 10 --max-time 120 '
                      f'{script} -o /tmp/selfhost-base-{app}.sh && '
                      f'bash /tmp/selfhost-base-{app}.sh default'],
                     input="y\ny\ny\n", text=True,
@@ -1643,8 +1660,9 @@ def run_addon(app: str, ctid: int, ref: str, log_path: Path,
             log.flush()
             cmd = (
                 "rm -f /tmp/addon.sh; "
-                f"for i in 1 2 3; do curl -fsSL --retry 2 --connect-timeout 10 "
-                f"--max-time 90 {url} -o /tmp/addon.sh && break; sleep 3; done; "
+                f"for i in 1 2 3; do curl -fsSL --retry 3 --retry-all-errors "
+                f"--retry-delay 2 --connect-timeout 10 --max-time 90 "
+                f"{url} -o /tmp/addon.sh && break; sleep 3; done; "
                 "[ -s /tmp/addon.sh ] || exit 75; bash /tmp/addon.sh"
             )
             try:
@@ -2634,7 +2652,8 @@ def run_install(app_id: str, ctid: int, res: dict, ref: str, log_path: Path,
                     ["timeout", "-k", "10", str(INSTALL_TIMEOUT),
                      "bash", "-c",
                      f'rm -f /tmp/selfhost-{app_id}.sh; '
-                     f'curl -fsSL --retry 3 --connect-timeout 10 --max-time 120 '
+                     f'curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 '
+                     f'--connect-timeout 10 --max-time 120 '
                      f'{script} -o /tmp/selfhost-{app_id}.sh && '
                      f'bash /tmp/selfhost-{app_id}.sh default'],
                     input=app_stdin(app_id), text=True,
@@ -2716,7 +2735,8 @@ def run_vm_install(app_id: str, vmid: int, res: dict, ref: str,
                     ["timeout", "-k", "10", str(INSTALL_TIMEOUT),
                      "bash", "-c",
                      f'rm -f /tmp/selfhost-{app_id}.sh; '
-                     f'curl -fsSL --retry 3 --connect-timeout 10 --max-time 120 '
+                     f'curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 '
+                     f'--connect-timeout 10 --max-time 120 '
                      f'{script} -o /tmp/selfhost-{app_id}.sh && '
                      f'bash /tmp/selfhost-{app_id}.sh default'],
                     input=app_stdin(app_id), text=True,

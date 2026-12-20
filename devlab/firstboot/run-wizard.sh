@@ -21,7 +21,8 @@ fetch() { # url dest
   # офлайн-старт TUI не ждал сеть слишком долго и не терял файл из-за сбоя.
   local i
   for i in 1 2; do
-    if curl -fsSL --connect-timeout 3 --max-time 8 "$url" -o "$tmp" 2>/dev/null; then
+    if curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 \
+         --connect-timeout 3 --max-time 15 "$url" -o "$tmp" 2>/dev/null; then
       case "$dest" in
         *.py)
           /usr/bin/python3 -m py_compile "$tmp" 2>/dev/null || { rm -f "$tmp"; log "invalid python: $url"; return 1; } ;;
