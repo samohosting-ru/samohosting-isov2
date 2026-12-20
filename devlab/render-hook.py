@@ -27,6 +27,8 @@ def main() -> int:
     parser.add_argument("--tui", default=str(ROOT / "devlab/firstboot/wizard-tui.py"))
     parser.add_argument("--launcher", default=str(ROOT / "devlab/firstboot/run-wizard.sh"))
     parser.add_argument("--wizard-cmd", default=str(ROOT / "devlab/firstboot/start-samohosting.sh"))
+    parser.add_argument("--remove-samohosting",
+                        default=str(ROOT / "devlab/firstboot/remove-samohosting.sh"))
     parser.add_argument("--tui-url", default="")
     parser.add_argument("--engine-url", default="")
     parser.add_argument("--catalog-url", default="")
@@ -75,6 +77,14 @@ def main() -> int:
             return 1
         template = template.replace("@WIZARD_CMD_SH@", cmd_path.read_text().rstrip("\n"))
 
+    if "@REMOVE_SAMOHOSTING_SH@" in template:
+        remove_path = Path(args.remove_samohosting)
+        if not remove_path.is_file():
+            print(f"нет скрипта удаления: {remove_path}", file=sys.stderr)
+            return 1
+        template = template.replace(
+            "@REMOVE_SAMOHOSTING_SH@", remove_path.read_text().rstrip("\n"))
+
     tui_path = Path(args.tui)
     if "@WIZARD_TUI_PY@" in template:
         if not tui_path.is_file():
@@ -103,6 +113,10 @@ def main() -> int:
             print(f"нет снапшота каталога: {catalog_path}", file=sys.stderr)
             return 1
         template = template.replace("@CATALOG_JSON@", catalog_path.read_text().rstrip("\n"))
+
+    if "@REMOVE_SAMOHOSTING_SH@" in template:
+        print("в шаблоне не раскрыт @REMOVE_SAMOHOSTING_SH@", file=sys.stderr)
+        return 1
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)

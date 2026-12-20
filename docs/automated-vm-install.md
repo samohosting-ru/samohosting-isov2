@@ -295,6 +295,16 @@ catalog_url = "https://raw.githubusercontent.com/<org>/<repo>/<branch-or-sha>/ca
 start-samohosting
 ```
 
+Удалить Wizard и служебные файлы установщика с хоста (контейнеры, VM и сервисы
+остаются; восстанавливаются исходные apt-источники и настройки консоли):
+
+```bash
+remove-samohosting --dry-run   # посмотреть план
+remove-samohosting --yes       # удалить; команда удаляет и саму себя
+```
+
+Подробно, что удаляется и что сохраняется, — в `docs/remove-samohosting.md`.
+
 На хосте PVE, установленном из обычного ISO Proxmox (без нашего ISO), wizard можно
 поставить и запустить bootstrap-скриптом:
 
@@ -303,8 +313,10 @@ curl -fsSL https://raw.githubusercontent.com/samohosting-ru/samohosting-isov2/ma
 ```
 
 Скрипт скачивает `wizard-tui.py`, `install.py`, `run-wizard.sh`, каталог/пресеты
-из GitHub `dist/`, создаёт `/etc/samohosting_installer/*.url`, юнит и команду
-`start-samohosting`; сервис не включается в автозагрузку и не запускается автоматически.
+из GitHub `dist/`, создаёт `/etc/samohosting_installer/*.url`, юнит и команды
+`start-samohosting` / `remove-samohosting`; сервис не включается в автозагрузку и не
+запускается автоматически. На обычном PVE `remove-samohosting` удаляет только файлы
+Wizard и не меняет apt-источники или шрифт консоли.
 Команда `start-samohosting` в интерактивном терминале (SSH / Web GUI Shell) запускает TUI
 прямо в этом терминале (а если установка уже идёт — сразу открывает экран прогресса);
 без tty (из скриптов) — через сервис на tty1. Аварийный вход: `Ctrl+Alt+F2`…`F6`

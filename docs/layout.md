@@ -31,7 +31,8 @@
 │   ├── catalog.json        # снапшот каталога
 │   ├── presets.toml        # копия пресетов
 │   ├── run-wizard.sh       # лаунчер (обновление по URL + запуск TUI)
-│   └── start-samohosting.sh # команда start-samohosting для PVE shell
+│   ├── start-samohosting.sh # команда start-samohosting для PVE shell
+│   └── remove-samohosting.sh # команда удаления Wizard с хоста
 ├── docs/
 ├── LICENSE                 # AGPL-3.0-or-later для кода проекта
 ├── NOTICE                  # уведомления третьих сторон (Proxmox, Community Scripts)
@@ -63,9 +64,11 @@ ISO-образы лежат отдельно, в хранилище Proxmox: `/v
 ├── catalog.json          # снапшот каталога (fallback из ISO → свежий по catalog.url)
 ├── presets.toml          # кэш последней удачной загрузки пресетов
 ├── install-state.json    # состояние установки
+├── backup/               # копии исходных apt/консольных файлов для remove-samohosting
 └── containers.json, logs/
 
 /usr/local/bin/start-samohosting          # команда запуска wizard
+/usr/local/bin/remove-samohosting         # удаление Wizard и файлов установщика с хоста
 /etc/systemd/system/selfhost-wizard-tui.service   # не enabled; запускается вручную/при первой установке
 /root/selfhost-firstboot.done | .report     # маркер и отчёт хука
 /var/log/selfhost-firstboot.log | selfhost-tui.log | samohosting_installer-update.log

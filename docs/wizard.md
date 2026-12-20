@@ -172,6 +172,8 @@ root/swap/метаданные LVM; сейчас 82 + 32 = **114 GB**), то:
   текущем терминале (и сразу показывает прогресс, если установка уже идёт). На обычном PVE
   (без нашего ISO) сначала выполнить bootstrap:
   `curl -fsSL https://raw.githubusercontent.com/samohosting-ru/samohosting-isov2/main/start-install.sh | bash`.
+  Удаление Wizard и служебных файлов установщика с хоста — `remove-samohosting`
+  (`--dry-run` / `--yes`, см. `docs/remove-samohosting.md`); контейнеры и сервисы остаются.
 
 ## 5. Веб-версия
 

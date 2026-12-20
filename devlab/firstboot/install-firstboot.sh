@@ -7,6 +7,8 @@ set -euo pipefail
 MARKER=/root/selfhost-firstboot.done
 REPORT=/root/selfhost-firstboot.report
 LOG=/var/log/selfhost-firstboot.log
+STATE_DIR=/var/lib/samohosting_installer
+BACKUP_DIR="$STATE_DIR/backup"
 
 mkdir -p "$(dirname "$LOG")"
 exec >>"$LOG" 2>&1
@@ -22,6 +24,16 @@ fi
 # Домашняя сборка переключается на pve-no-subscription. Если появится подписка —
 # enterprise можно вернуть вручную; это осознанное решение, а не ошибка.
 SOURCES=/etc/apt/sources.list.d
+
+mkdir -p "$BACKUP_DIR"
+backup_once() { # исходный файл имя-копии
+  local src="$1" name="$2"
+  [[ -f "$src" ]] || return 0
+  [[ -e "$BACKUP_DIR/$name" ]] && return 0
+  cp -a "$src" "$BACKUP_DIR/$name"
+}
+backup_once "$SOURCES/pve-enterprise.sources" pve-enterprise.sources
+backup_once "$SOURCES/ceph.sources" ceph.sources
 
 disable_repo() {
   local f="$1"
@@ -47,6 +59,7 @@ Suites: trixie
 Components: pve-no-subscription
 Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
 EOF
+  : >"$BACKUP_DIR/pve-no-subscription.created"
 fi
 
 # --- Кириллица на консоли ----------------------------------------------------
@@ -60,6 +73,7 @@ if [[ ! -f "$CONSOLE_FONT" ]]; then
 fi
 if [[ -f "$CONSOLE_FONT" ]]; then
   if [[ -f /etc/default/console-setup ]]; then
+    backup_once /etc/default/console-setup console-setup
     sed -i \
       -e 's/^CODESET=.*/CODESET="CyrSlav"/' \
       -e 's/^FONTFACE=.*/FONTFACE="Terminus"/' \
@@ -205,6 +219,10 @@ cat >/usr/local/bin/start-samohosting <<'WIZCMD'
 @WIZARD_CMD_SH@
 WIZCMD
 chmod 755 /usr/local/bin/start-samohosting
+cat >/usr/local/bin/remove-samohosting <<'REMSH'
+@REMOVE_SAMOHOSTING_SH@
+REMSH
+chmod 755 /usr/local/bin/remove-samohosting
 rm -f /usr/local/bin/start-install /usr/local/bin/samohosting-wizard
 
 systemctl daemon-reload

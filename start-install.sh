@@ -5,7 +5,8 @@
 # Использование:
 #   curl -fsSL https://raw.githubusercontent.com/samohosting-ru/samohosting-isov2/main/start-install.sh | bash
 #
-# После первого запуска wizard доступен командой `start-samohosting`.
+# После первого запуска wizard доступен командой `start-samohosting`,
+# удаление Wizard и служебных файлов установщика — командой `remove-samohosting`.
 set -euo pipefail
 
 REPO_RAW="${SELFHOST_REPO_RAW:-https://raw.githubusercontent.com/samohosting-ru/samohosting-isov2/main}"
@@ -42,10 +43,11 @@ fetch "$REPO_RAW/dist/wizard-tui.py"        "$DIR/wizard-tui.py"
 fetch "$REPO_RAW/dist/install-engine.py"    "$DIR/install.py"
 fetch "$REPO_RAW/dist/run-wizard.sh"        "$DIR/run-wizard.sh"
 fetch "$REPO_RAW/dist/start-samohosting.sh" /usr/local/bin/start-samohosting
+fetch "$REPO_RAW/dist/remove-samohosting.sh" /usr/local/bin/remove-samohosting
 fetch "$REPO_RAW/dist/presets.toml"         "$DIR/presets.toml"
 fetch "$REPO_RAW/dist/catalog.json"         "$STATE/catalog.json"
 chmod 755 "$DIR/wizard-tui.py" "$DIR/install.py" "$DIR/run-wizard.sh" \
-          /usr/local/bin/start-samohosting
+          /usr/local/bin/start-samohosting /usr/local/bin/remove-samohosting
 # Убираем старые имена команды, если они остались от предыдущих версий.
 rm -f /usr/local/bin/start-install /usr/local/bin/samohosting-wizard
 
@@ -109,3 +111,4 @@ systemctl disable selfhost-wizard-tui.service >/dev/null 2>&1 || true
 echo
 echo "Wizard установлен."
 echo "Запуск из PVE shell: start-samohosting"
+echo "Удаление Wizard и файлов установщика: remove-samohosting"

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-20T17:09:36+00:00",
+  "generated_at": "2026-12-20T19:22:32+00:00",
   "upstream": {
     "repo": "community-scripts/ProxmoxVE",
     "commit": "bbbcf06",

@@ -49,12 +49,21 @@ curl -fsSL https://raw.githubusercontent.com/samohosting-ru/samohosting-isov2/ma
 ```
 
 Скрипт скачивает из этого репозитория TUI, движок, каталог и пресеты, создаёт
-systemd-юнит и команду `start-samohosting`, но не включает
+systemd-юнит и команды `start-samohosting` и `remove-samohosting`, но не включает
 автозагрузку и не запускает его сам. После установки wizard запускается командой
 `start-samohosting` в PVE shell — в SSH/Web GUI Shell интерфейс открывается прямо в текущем
 терминале.
 При установке из нашего ISO wizard автоматически показывается только на первом запуске;
 после перезагрузки на tty1 остаётся штатный PVE-login, повторно — `start-samohosting`.
+
+Удалить Wizard и служебные файлы установщика с хоста (контейнеры, VM и сервисы
+остаются) можно командой `remove-samohosting` (см. `docs/remove-samohosting.md`):
+
+```bash
+remove-samohosting            # подтверждение y/N
+remove-samohosting --dry-run  # только показать план
+remove-samohosting --yes      # без вопроса
+```
 
 ## Сборка и проверка
 

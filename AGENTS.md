@@ -22,6 +22,7 @@
 `docs/smb-share.md` (общая папка /mnt/smb_share, стек Samba в Dockge, торренты),
 `docs/uptime-kuma.md` (автосоздание админа и мониторов установленных сервисов),
 `docs/credentials.md` (пароли приложений: автосоздание, файл, ссылка в nextExplorer),
+`docs/remove-samohosting.md` (команда remove-samohosting: что удаляется/сохраняется),
 `docs/performance.md` (параллельная установка; APT-кэшер убран — хост не модифицируем).
 
 ## Что это за проект
