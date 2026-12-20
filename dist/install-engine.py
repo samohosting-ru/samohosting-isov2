@@ -1743,13 +1743,11 @@ def run_addon(app: str, ctid: int, ref: str, log_path: Path,
 
     code = wait_port(60)
     # Убираем прокси из контейнера после установки addon; перезапуск docker
-    # может кратковременно уронить сервис — поэтому проверяем порт ещё раз.
+    # может уронить сервис — поэтому проверяем порт ещё раз с запасом:
+    # Runtipi и другие compose-стеки поднимаются после рестарта не мгновенно.
     if env.get("HTTP_PROXY"):
         cleanup_proxy_in_container(ctid)
-        if code not in ("", "000"):
-            code = wait_port(20)
-        else:
-            code = wait_port(30)
+        code = wait_port(120)
     if code in ("", "000"):
         return False, f"addon установлен, но порт {port} не отвечает"
     if progress_cb:
