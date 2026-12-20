@@ -3091,8 +3091,11 @@ def fetch_dashboard_yaml(url: str, dest: Path) -> dict | None:
         proxy_env(env)
         dest.parent.mkdir(parents=True, exist_ok=True)
         result = subprocess.run(
-            ["curl", "-fsSL", "--max-time", "25", url, "-o", str(dest)],
-            capture_output=True, text=True, timeout=30, env=env,
+            ["curl", "-fsSL", "--retry", "4", "--retry-delay", "2",
+             "--retry-all-errors", "--connect-timeout", "10",
+             "--max-time", "20", "--retry-max-time", "90",
+             url, "-o", str(dest)],
+            capture_output=True, text=True, timeout=110, env=env,
         )
         if result.returncode != 0:
             return None
