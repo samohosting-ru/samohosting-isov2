@@ -217,15 +217,20 @@ def main() -> int:
             assert ("ONLYOFFICE: URL http://192.168.1.213:8083 / "
                     "JWT-секрет a0ca03926d2af95d6745694bf8a4efc5") in cred_text
             for heading in ("ПАРОЛИ.НЕ-ЗАБЫВАЕМ-СМЕНИТЬ", "SMB", "ONLYOFFICE",
-                            "РЕКОМЕНДУЕМЫЕ IP-АДРЕСА"):
+                            "РЕКОМЕНДУЕМЫЕ IP-АДРЕСА И ПОРТЫ"):
                 assert any(line == engine.credential_divider(heading)
                            for line in cred_text.splitlines()), heading
             assert ("Рекомендуем закрепить на вашем сетевом оборудовании "
-                    "следующие адреса:") in cred_text
-            assert "nextExplorer — 192.168.1.206" in cred_text
-            assert "ONLYOFFICE — 192.168.1.213" in cred_text
-            assert cred_text.index("nextExplorer — 192.168.1.206") < \
-                cred_text.index("ONLYOFFICE — 192.168.1.213")
+                    "следующие адреса и порты:") in cred_text
+            assert "nextExplorer — 192.168.1.206:3000" in cred_text
+            assert "ONLYOFFICE — 192.168.1.213:8083" in cred_text
+            assert cred_text.index("nextExplorer — 192.168.1.206:3000") < \
+                cred_text.index("ONLYOFFICE — 192.168.1.213:8083")
+            assert cred_text.index("РЕКОМЕНДУЕМЫЕ IP-АДРЕСА И ПОРТЫ") < \
+                cred_text.index("ПАРОЛИ.НЕ-ЗАБЫВАЕМ-СМЕНИТЬ")
+            assert engine.service_port("samba", {"url": "http://x:5001"}) == 445
+            assert engine.service_port("onlyoffice", {
+                "url": "http://192.168.1.213:8083"}) == 8083
             assert engine.credential_ip_sort_key("192.168.1.99") < \
                 engine.credential_ip_sort_key("192.168.1.201")
             assert "pct stop 208" in cred_text

@@ -72,7 +72,7 @@ if [[ "$DONE" != "1" ]]; then
 fi
 
 RESULT="$("${SSH[@]}" "EXPECTED_APPS='$EXPECTED' python3 -" <<'PY'
-import json, os, subprocess
+import json, os, re, subprocess
 apps = [x for x in os.environ["EXPECTED_APPS"].split(",") if x]
 def sh(cmd, t=20):
     try:
@@ -126,15 +126,25 @@ add("credentials_title", "Proxmox Samohosting Edition v 2.0" in cred)
 add("credentials_smb_note", "selfhost-smb-mount.service" in cred and "nano /mnt/credentials/credentials.txt" in cred)
 add("credentials_smb_line", "SMB Share:" in cred)
 add("credentials_ip_note",
-    "РЕКОМЕНДУЕМЫЕ IP-АДРЕСА" in cred
-    and "Рекомендуем закрепить на вашем сетевом оборудовании следующие адреса:" in cred)
+    "РЕКОМЕНДУЕМЫЕ IP-АДРЕСА И ПОРТЫ" in cred
+    and "Рекомендуем закрепить на вашем сетевом оборудовании следующие адреса и порты:" in cred
+    and cred.find("РЕКОМЕНДУЕМЫЕ IP-АДРЕСА И ПОРТЫ")
+        < cred.find("ПАРОЛИ.НЕ-ЗАБЫВАЕМ-СМЕНИТЬ"))
 for app in apps:
-    app_ip = ((containers.get(app) or {}).get("ip") or "").strip()
+    meta = containers.get(app) or {}
+    app_ip = (meta.get("ip") or "").strip()
     if not app_ip:
         continue
-    ip_lines = [ln.strip() for ln in cred.splitlines()
-                if ln.strip().endswith("— " + app_ip)]
-    add(f"credentials_ip:{app}", bool(ip_lines), app_ip)
+    if app == "samba":
+        port = "445"
+    else:
+        port_match = re.match(r"^https?://[^/:]+:(\d+)",
+                              str(meta.get("url") or ""))
+        port = port_match.group(1) if port_match else ""
+    expected = f"— {app_ip}:{port}" if port else f"— {app_ip}"
+    add(f"credentials_ip:{app}",
+        any(ln.strip().endswith(expected) for ln in cred.splitlines()),
+        expected[2:])
 # nextExplorer local folder in its CT
 ne = (containers.get("nextexplorer") or {}).get("ctid")
 if ne:

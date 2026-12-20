@@ -269,7 +269,7 @@ Samba и Dockge — **два разных контейнера**: CT203 `dockge-
 `/mnt/nextExplorer_CT_local_folder` (volume приложения в CT205).
 qBittorrent пишет загрузки в `/mnt/smb_share`; дашборд — 88 ссылок: SAMBA →
 `http://192.168.1.205:5001/compose/samba` (Dockge Samba-CT), «SMB Share (сеть)» →
-`smb://192.168.1.205/smb_share`, «Пароли и IP-адреса» →
+`smb://192.168.1.205/smb_share`, «Пароли, IP-адреса и порты» →
 `/open/credentials/credentials.txt` (nextExplorer); Uptime Kuma — 9 мониторов.
 
 Доступы: единственный `/mnt/credentials/credentials.txt` (qBittorrent, Uptime Kuma,

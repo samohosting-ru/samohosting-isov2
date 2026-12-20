@@ -109,14 +109,14 @@ def test_tui_button() -> None:
         "summary": {"ok": 1, "failed": 0, "skipped": 0, "cancelled": 0,
                     "unsupported": 0},
         "apps": [{"id": "foo", "status": "ok", "message": "",
-                  "ip": "192.168.1.201"}],
+                  "ip": "192.168.1.201", "port": 3001}],
         "links": {}, "credentials": [{"app": "foo"}],
     }
     scr = FakeScreen()
     tui.draw_install(scr, preset, catalog, {}, done)
     text = "\n".join(scr.lines)
-    assert "192.168.1.201" in text, text
-    assert "Пароли и IP-адреса сервисов" in text, text
+    assert "192.168.1.201:3001" in text, text
+    assert "Пароли, IP-адреса и порты" in text, text
     print("cancel tui: ok")
 
 

@@ -803,6 +803,18 @@ def credential_divider(title: str, width: int = CREDENTIAL_DIVIDER_WIDTH) -> str
     return "-" * left + title + "-" * right
 
 
+def service_port(app_id: str, info: dict | None) -> int | None:
+    """Порт сервиса для списка адресов: из URL, APP_PORTS или SMB 445."""
+    if app_id == "samba":
+        return 445
+    url = str((info or {}).get("url") or "")
+    match = re.match(r"^https?://[^/:]+:(\d+)(?:/|$)", url)
+    if match:
+        return int(match.group(1))
+    port = APP_PORTS.get(app_id)
+    return int(port) if port else None
+
+
 def credential_ip_sort_key(ip: str) -> tuple:
     """Ключ сортировки IP-адресов по октетам (нечисловые — в конец)."""
     parts = []
@@ -814,11 +826,45 @@ def credential_ip_sort_key(ip: str) -> tuple:
 def write_credentials(creds: dict, containers: dict | None = None,
                       catalog: dict | None = None) -> None:
     """Пишет единственный файл доступов (без дублей и служебного текста)."""
-    lines = [
-        "Доступы Proxmox Samohosting Edition v 2.0",
-        "",
-        credential_divider("ПАРОЛИ.НЕ-ЗАБЫВАЕМ-СМЕНИТЬ"),
-    ]
+    if containers is None:
+        try:
+            containers = load_json(CONTAINERS_FILE, {})
+        except Exception:
+            containers = {}
+    if catalog is None:
+        try:
+            catalog = load_json(CATALOG_FILE, {})
+        except Exception:
+            catalog = {}
+    catalog_names = {
+        app.get("id"): app.get("name")
+        for app in (catalog or {}).get("apps", [])
+        if isinstance(app, dict) and app.get("id") and app.get("name")
+    }
+    ip_entries = []
+    for app_id, info in (containers or {}).items():
+        if not isinstance(info, dict):
+            continue
+        ip = str(info.get("ip") or "").strip()
+        if not ip:
+            continue
+        name = (catalog_names.get(app_id) or CREDENTIAL_NAMES.get(app_id)
+                or app_id)
+        port = service_port(app_id, info)
+        address = f"{ip}:{port}" if port else ip
+        ip_entries.append((name, ip, address))
+    ip_entries.sort(key=lambda item: (credential_ip_sort_key(item[1]),
+                                      item[0].lower()))
+
+    lines = ["Доступы Proxmox Samohosting Edition v 2.0", ""]
+    if ip_entries:
+        lines += [
+            credential_divider("РЕКОМЕНДУЕМЫЕ IP-АДРЕСА И ПОРТЫ"),
+            "Рекомендуем закрепить на вашем сетевом оборудовании следующие адреса и порты:",
+        ]
+        lines += [f"{name} — {address}" for name, _, address in ip_entries]
+        lines.append("")
+    lines.append(credential_divider("ПАРОЛИ.НЕ-ЗАБЫВАЕМ-СМЕНИТЬ"))
     for app in CREDENTIAL_ORDER:
         item = creds.get(app)
         if app == "onlyoffice":
@@ -861,10 +907,6 @@ def write_credentials(creds: dict, containers: dict | None = None,
             "использовать для подключения других приложений",
             "(переменные ONLYOFFICE_URL и ONLYOFFICE_SECRET).",
         ]
-        try:
-            containers = load_json(CONTAINERS_FILE, {})
-        except Exception:
-            containers = {}
         oo_info = containers.get("onlyoffice") or {}
         ne_info = containers.get("nextexplorer") or {}
         oo_ctid = oo_info.get("ctid")
@@ -887,47 +929,12 @@ def write_credentials(creds: dict, containers: dict | None = None,
                 "4. Перезапустите nextExplorer:",
                 f"   pct exec {ne_ctid} -- systemctl restart nextexplorer",
             ]
-    if containers is None:
-        try:
-            containers = load_json(CONTAINERS_FILE, {})
-        except Exception:
-            containers = {}
-    if catalog is None:
-        try:
-            catalog = load_json(CATALOG_FILE, {})
-        except Exception:
-            catalog = {}
-    catalog_names = {
-        app.get("id"): app.get("name")
-        for app in (catalog or {}).get("apps", [])
-        if isinstance(app, dict) and app.get("id") and app.get("name")
-    }
-    ip_entries = []
-    for app_id, info in (containers or {}).items():
-        if not isinstance(info, dict):
-            continue
-        ip = str(info.get("ip") or "").strip()
-        if not ip:
-            continue
-        name = (catalog_names.get(app_id) or CREDENTIAL_NAMES.get(app_id)
-                or app_id)
-        ip_entries.append((name, ip))
-    ip_entries.sort(key=lambda item: (credential_ip_sort_key(item[1]),
-                                      item[0].lower()))
-    if ip_entries:
-        lines += [
-            "",
-            credential_divider("РЕКОМЕНДУЕМЫЕ IP-АДРЕСА"),
-            "Рекомендуем закрепить на вашем сетевом оборудовании следующие адреса:",
-        ]
-        lines += [f"{name} — {ip}" for name, ip in ip_entries]
     content = "\n".join(lines).rstrip() + "\n"
     ensure_credentials_dir()
     tmp = CREDENTIALS_PUBLIC_TXT.with_suffix(".tmp")
     tmp.write_text(content, encoding="utf-8")
     os.chmod(tmp, 0o644)
     os.replace(tmp, CREDENTIALS_PUBLIC_TXT)
-
 
 QB_PATH_SCRIPT = r"""
 from pathlib import Path
@@ -3854,8 +3861,8 @@ def configure_dashy(dashy_ctid: int, containers: dict, host_ip: str,
         cred_url = next_url.rstrip("/") + "/open/credentials/credentials.txt"
         if cred_url not in used:
             extra.append({
-                "title": "Пароли и IP-адреса",
-                "description": "логины, пароли и IP-адреса сервисов",
+                "title": "Пароли, IP-адреса и порты",
+                "description": "логины, пароли, IP-адреса и порты сервисов",
                 "icon": "fas fa-key",
                 "url": cred_url,
                 "target": "newtab",
@@ -4145,6 +4152,8 @@ def main() -> int:
                     suffix += f"; {msg_m}"
                 update(app, status="skipped", ctid=int(ctid),
                        ip=samba_ip,
+                       port=service_port("samba",
+                                         containers.get("samba") or {}),
                        message=f"уже установлен (CT {ctid}){suffix}")
                 bump("skipped")
                 return
@@ -4179,6 +4188,8 @@ def main() -> int:
                     log_engine_note("samba", msg_m)
                 bump("ok")
                 update(app, status="ok", ip=samba_ip,
+                       port=service_port("samba",
+                                         containers.get("samba") or {}),
                        message=f"общая папка SMB: {smb_url}; {msg_m}",
                        progress=100, phase="")
             else:
@@ -4215,6 +4226,7 @@ def main() -> int:
                     save_json(CONTAINERS_FILE, containers)
                 update(app, status="skipped", vmid=int(vmid),
                        ip=entry.get("ip"),
+                       port=service_port(app, entry),
                        message=f"уже установлен (VM {vmid})")
                 bump("skipped")
                 return
@@ -4251,7 +4263,8 @@ def main() -> int:
                     containers[app] = entry
                     save_json(CONTAINERS_FILE, containers)
                 bump("ok")
-                update(app, status="ok", ip=entry.get("ip"), message=message,
+                update(app, status="ok", ip=entry.get("ip"),
+                       port=service_port(app, entry), message=message,
                        progress=100, phase="")
             else:
                 ok_clean, clean_msg = cleanup_failed_vm(int(vmid))
@@ -4301,6 +4314,7 @@ def main() -> int:
                 extra_msg = "; " + msg_st
             update(app, status="skipped", ctid=int(ctid),
                    ip=entry.get("ip"),
+                   port=service_port(app, entry),
                    message=f"уже установлен (CT {ctid}){extra_msg}")
             bump("skipped")
             return
@@ -4420,7 +4434,8 @@ def main() -> int:
                     log_engine_note(app, msg_nc)
                 message += "; " + msg_nc
             bump("ok")
-            update(app, status="ok", ip=entry.get("ip"), message=message,
+            update(app, status="ok", ip=entry.get("ip"),
+                   port=service_port(app, entry), message=message,
                    progress=100, phase="")
         else:
             ok_clean, clean_msg = cleanup_failed_ct(ctid, net_alloc["ip"])
