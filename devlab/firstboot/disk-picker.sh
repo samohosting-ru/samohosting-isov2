@@ -20,10 +20,10 @@ SYS_BLOCK="${SELFHOST_SYS_BLOCK:-/sys/block}"
 TTY_DEV="${SELFHOST_PICKER_TTY:-/dev/tty1}"
 # Минимальный размер системного диска для рекомендуемого набора: сумма
 # resources.disk_gb его приложений + запас под PVE (root/swap/метаданные LVM).
-# Значение подставляется при сборке ISO (devlab/wizard_dist.py); 104 — fallback.
+# Значение подставляется при сборке ISO (devlab/wizard_dist.py); 114 — fallback.
 RECOMMENDED_DISK_GB="${SELFHOST_RECOMMENDED_DISK_GB:-@RECOMMENDED_DISK_GB@}"
 case "$RECOMMENDED_DISK_GB" in
-  ''|*[!0-9]*) RECOMMENDED_DISK_GB=104;;
+  ''|*[!0-9]*) RECOMMENDED_DISK_GB=114;;
 esac
 [ -w "$TTY_DEV" ] || TTY_DEV=/dev/console
 

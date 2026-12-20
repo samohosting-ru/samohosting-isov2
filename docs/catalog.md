@@ -180,7 +180,7 @@ apps = ["adguard", "immich", "jellyfin", "uptimekuma", "homepage"]
 
 | Пресет | Приложений | Сумма ресурсов |
 |---|---|---|
-| Домашняя лаборатория by samohosting.ru (id `samohosting-home`) | 8 | 15 CPU / 15 GB RAM / 72 GB |
+| Домашняя лаборатория by samohosting.ru (id `samohosting-home`) | 9 | 17 CPU / 17 GB RAM / 82 GB |
 | Домашняя лаборатория (алиас прежнего starter-lab) | 5 | 10 CPU / 13.5 GB RAM / 48 GB |
 | Медиа-сервер | 7 | 16 CPU / 12 GB RAM / 52 GB |
 | Разработчик | 4 | 6 CPU / 5.5 GB RAM / 26 GB |
@@ -189,6 +189,9 @@ apps = ["adguard", "immich", "jellyfin", "uptimekuma", "homepage"]
 по таймеру. Пункт «Другие готовые типовые конфигурации» из меню убран (пока не
 настраивается); в меню остались основной пресет, ручной выбор и консоль.
 Immich временно убран из фирменного пресета на время отладки (ставится слишком долго).
+В фирменный пресет добавлен `onlyoffice` (отдельный CT, порт 8083): движок сам
+прописывает `ONLYOFFICE_URL`/`ONLYOFFICE_SECRET` и `PUBLIC_URL` в nextExplorer,
+а URL и JWT-секрет выводит в `credentials.txt` (см. `docs/credentials.md`).
 `homepage` (дашборд) входит в стартовый пресет; движок добавит его и в остальные.
 
 ## 6. Текущий результат

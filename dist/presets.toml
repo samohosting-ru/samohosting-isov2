@@ -6,17 +6,17 @@
 # Пресет samohosting-home показывается первым пунктом меню и запускается по таймеру.
 
 version = 1
-updated = "2026-12-13"
+updated = "2026-12-20"
 
 [[preset]]
 id = "samohosting-home"
 name = "Домашняя лаборатория by samohosting.ru"
-pitch = "Стартовый набор от samohosting.ru: медиа, файлы и SMB-папка, магазин приложений, Docker-стеки, дашборд и торренты."
+pitch = "Стартовый набор от samohosting.ru: медиа, файлы и SMB-папка, магазин приложений, Docker-стеки, офисные документы, дашборд и торренты."
 min_ram_gb = 8
 recommended_ram_gb = 16
 min_cores = 4
 min_disk_gb = 128
-apps = ["uptimekuma", "jellyfin", "runtipi", "dockge", "samba", "nextexplorer", "qbittorrent", "dashy"]
+apps = ["uptimekuma", "jellyfin", "runtipi", "dockge", "samba", "nextexplorer", "onlyoffice", "qbittorrent", "dashy"]
 
 [[preset]]
 id = "starter-lab"

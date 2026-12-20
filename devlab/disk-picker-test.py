@@ -141,7 +141,7 @@ def main() -> int:
             '# selfhost-disk-auto\nfilter.DEVNAME = "/dev/[nsv]*"\n'
         )
         disks = [
-            # 120 GiB — проходит порог рекомендуемого набора (104 GB).
+            # 120 GiB — проходит порог рекомендуемого набора (114 GB).
             ("sda", 251658240, 0, 0, "SATA SSD MODEL"),
             ("nvme0n1", 536870912, 0, 0, "NVME MODEL"),
             # 8 GiB — меньше порога: только ручная установка.

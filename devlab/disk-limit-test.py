@@ -29,19 +29,19 @@ def main() -> int:
     data = tomllib.loads((ROOT / "catalog/presets.toml").read_text())
     featured = next(p for p in data["preset"] if p["id"] == "samohosting-home")
     required = tui.recommended_disk_required_gb(featured, catalog)
-    assert required == 104, required
+    assert required == 114, required
 
     def facts(disk_gb: int):
         return (8, 16, 12, "local-lvm", 54, 30, disk_gb)
 
     assert tui.disk_shortage_blocked(featured, catalog, facts(10)) is True
     assert tui.disk_shortage_blocked(featured, catalog, facts(32)) is True
-    assert tui.disk_shortage_blocked(featured, catalog, facts(96)) is True
-    assert tui.disk_shortage_blocked(featured, catalog, facts(104)) is False
+    assert tui.disk_shortage_blocked(featured, catalog, facts(106)) is True
+    assert tui.disk_shortage_blocked(featured, catalog, facts(114)) is False
     assert tui.disk_shortage_blocked(featured, catalog, facts(120)) is False
     assert tui.disk_shortage_blocked(featured, catalog, facts(0)) is False
     assert tui.recommended_disk_required_gb(featured, None) == 0
-    print(f"disk-limit: ok (нужно {required} GB, 96 блокируется, 104 и 120 проходят)")
+    print(f"disk-limit: ok (нужно {required} GB, 106 блокируется, 114 и 120 проходят)")
     return 0
 
 

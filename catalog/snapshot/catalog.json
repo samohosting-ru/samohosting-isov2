@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-20T07:56:34+00:00",
+  "generated_at": "2026-12-20T16:58:19+00:00",
   "upstream": {
     "repo": "community-scripts/ProxmoxVE",
     "commit": "bbbcf06",
@@ -67,7 +67,7 @@
     {
       "id": "samohosting-home",
       "name": "Домашняя лаборатория by samohosting.ru",
-      "pitch": "Стартовый набор от samohosting.ru: медиа, файлы и SMB-папка, магазин приложений, Docker-стеки, дашборд и торренты.",
+      "pitch": "Стартовый набор от samohosting.ru: медиа, файлы и SMB-папка, магазин приложений, Docker-стеки, офисные документы, дашборд и торренты.",
       "apps": [
         "uptimekuma",
         "jellyfin",
@@ -75,6 +75,7 @@
         "dockge",
         "samba",
         "nextexplorer",
+        "onlyoffice",
         "qbittorrent",
         "dashy"
       ],
@@ -83,9 +84,9 @@
       "min_cores": 4,
       "min_disk_gb": 128,
       "resources": {
-        "cores": 15,
-        "ram_mb": 15360,
-        "disk_gb": 72
+        "cores": 17,
+        "ram_mb": 17408,
+        "disk_gb": 82
       }
     },
     {

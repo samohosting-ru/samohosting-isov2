@@ -143,6 +143,74 @@ def main() -> int:
     # Ресурс Silverbullet из overrides.toml (2 GB upstream -> 4 GB).
     assert apps["silverbullet"]["resources"]["disk_gb"] == 4
 
+    # Повтор установки CT при сетевых/TLS-обрывах скачивания.
+    assert engine.transient_failure("curl: (35) TLS connect error: unexpected eof")
+    assert engine.transient_failure("Git DNS:github.com:(  ✖ )")
+    assert not engine.transient_failure("Error: App: Unsupported OS")
+
+    # OnlyOffice: порт 8083, URL, правка .env nextExplorer и файл доступов.
+    assert engine.APP_PORTS["onlyoffice"] == 8083
+    assert engine.onlyoffice_url({"ip": "192.168.1.213"}) == \
+        "http://192.168.1.213:8083"
+    assert engine.onlyoffice_url({"ip": "192.168.1.213",
+                                  "url": "http://192.168.1.213"}) == \
+        "http://192.168.1.213:8083"
+    assert engine.onlyoffice_url({"url": "http://10.0.0.5:8083/"}) == \
+        "http://10.0.0.5:8083"
+    env_text = (
+        "PUBLIC_URL=192.168.1.206:3000\n"
+        "# ONLYOFFICE_URL=\n"
+        "# ONLYOFFICE_SECRET=\n"
+        "# ONLYOFFICE_LANG=\n"
+        "# ONLYOFFICE_FORCE_SAVE=\n"
+        "KEEP_ME=1\n"
+    )
+    oo_env = {
+        "PUBLIC_URL": "http://192.168.1.206:3000",
+        "ONLYOFFICE_URL": "http://192.168.1.213:8083",
+        "ONLYOFFICE_SECRET": "a0ca03926d2af95d6745694bf8a4efc5",
+        "ONLYOFFICE_LANG": "ru",
+        "ONLYOFFICE_FORCE_SAVE": "true",
+    }
+    updated = engine.update_env_text(env_text, oo_env)
+    assert "PUBLIC_URL=http://192.168.1.206:3000" in updated
+    assert "ONLYOFFICE_URL=http://192.168.1.213:8083" in updated
+    assert "# ONLYOFFICE_URL" not in updated
+    assert "KEEP_ME=1" in updated
+    assert engine.update_env_text(updated, oo_env) == updated
+
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="onlyoffice-test-") as tmp:
+        tmp_path = Path(tmp)
+        saved = (engine.CREDENTIALS_HOST_DIR, engine.CREDENTIALS_PUBLIC_TXT,
+                 engine.CONTAINERS_FILE)
+        try:
+            engine.CREDENTIALS_HOST_DIR = tmp_path
+            engine.CREDENTIALS_PUBLIC_TXT = tmp_path / "credentials.txt"
+            engine.CONTAINERS_FILE = tmp_path / "containers.json"
+            engine.CONTAINERS_FILE.write_text(json.dumps({
+                "onlyoffice": {"ctid": 208, "ip": "192.168.1.213",
+                               "url": "http://192.168.1.213:8083"},
+                "nextexplorer": {"ctid": 205, "ip": "192.168.1.206",
+                                 "url": "http://192.168.1.206:3000"},
+            }))
+            engine.write_credentials({"onlyoffice": {
+                "app": "onlyoffice", "name": "ONLYOFFICE",
+                "url": "http://192.168.1.213:8083",
+                "secret": "a0ca03926d2af95d6745694bf8a4efc5",
+            }})
+            cred_text = engine.CREDENTIALS_PUBLIC_TXT.read_text()
+            assert ("ONLYOFFICE: URL http://192.168.1.213:8083 / "
+                    "JWT-секрет a0ca03926d2af95d6745694bf8a4efc5") in cred_text
+            assert "pct stop 208" in cred_text
+            assert "pct exec 205 -- systemctl restart nextexplorer" in cred_text
+            parsed = engine.read_credentials()
+            assert parsed["onlyoffice"]["url"] == "http://192.168.1.213:8083"
+            assert parsed["onlyoffice"]["secret"] == "a0ca03926d2af95d6745694bf8a4efc5"
+        finally:
+            (engine.CREDENTIALS_HOST_DIR, engine.CREDENTIALS_PUBLIC_TXT,
+             engine.CONTAINERS_FILE) = saved
+
     print("engine-config: ok")
     return 0
 

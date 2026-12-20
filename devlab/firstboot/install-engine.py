@@ -81,6 +81,7 @@ APP_PORTS = {
     "homepage": 3000,
     "homarr": 7575,
     "nextexplorer": 3000,
+    "onlyoffice": 8083,
     "dokploy": 3000,
     "komodo": 9120,
     "silverbullet": 3000,
@@ -254,6 +255,8 @@ SMB_MOUNT_UNIT = "/etc/systemd/system/selfhost-smb-mount.service"
 SMB_MOUNT_LOG = "/var/log/selfhost-smb-mount.log"
 SAMBA_STACK_SCRIPT_CT = "/usr/local/sbin/selfhost-samba-stack-up.sh"
 INSTALL_TIMEOUT = int(os.environ.get("SELFHOST_INSTALL_TIMEOUT", "1800"))
+INSTALL_RETRY_ATTEMPTS = 4
+INSTALL_RETRY_DELAY = int(os.environ.get("SELFHOST_INSTALL_RETRY_DELAY", "8"))
 STATE_LOCK = threading.RLock()
 DATA_LOCK = threading.RLock()
 JSON_LOCK = threading.RLock()
@@ -719,11 +722,12 @@ def mount_credentials_dir(ctid: int) -> tuple[bool, str]:
     return mount_bind(ctid, str(CREDENTIALS_HOST_DIR), str(CREDENTIALS_HOST_DIR))
 
 
-CREDENTIAL_ORDER = ["qbittorrent", "uptimekuma", "samba"]
+CREDENTIAL_ORDER = ["qbittorrent", "uptimekuma", "samba", "onlyoffice"]
 CREDENTIAL_NAMES = {
     "qbittorrent": "qBittorrent",
     "uptimekuma": "Uptime Kuma",
     "samba": "SMB Share",
+    "onlyoffice": "ONLYOFFICE",
 }
 CREDENTIAL_NAME_TO_APP = {name: app for app, name in CREDENTIAL_NAMES.items()}
 
@@ -757,6 +761,16 @@ def read_credentials() -> dict:
             "password": match.group("password"),
             "url": url,
         }
+    oo_match = re.search(
+        r"^ONLYOFFICE:\s*URL\s+(?P<url>\S+)\s*/\s*(?:JWT-)?секрет\s+"
+        r"(?P<secret>\S+)\s*$", text, re.M)
+    if oo_match:
+        result["onlyoffice"] = {
+            "app": "onlyoffice",
+            "name": "ONLYOFFICE",
+            "url": oo_match.group("url"),
+            "secret": oo_match.group("secret"),
+        }
     return result
 
 
@@ -781,6 +795,13 @@ def write_credentials(creds: dict) -> None:
     lines = ["Доступы Proxmox Samohosting Edition v 2.0", ""]
     for app in CREDENTIAL_ORDER:
         item = creds.get(app)
+        if app == "onlyoffice":
+            if not isinstance(item, dict) or not item.get("secret") \
+                    or not item.get("url"):
+                continue
+            lines.append(
+                f"ONLYOFFICE: URL {item['url']} / JWT-секрет {item['secret']}")
+            continue
         if not item or not item.get("password"):
             continue
         login = item.get("login") or item.get("user") or ""
@@ -804,6 +825,40 @@ def write_credentials(creds: dict) -> None:
         "3. Измените настройки: смените пароль в command (-u \"samohosting;<пароль>\") и сохраните.",
         "4. Запустите стек.",
     ]
+    oo = creds.get("onlyoffice")
+    if isinstance(oo, dict) and oo.get("url") and oo.get("secret"):
+        lines += [
+            "",
+            "ONLYOFFICE — сервер документов; URL и JWT-секрет выше можно",
+            "использовать для подключения других приложений",
+            "(переменные ONLYOFFICE_URL и ONLYOFFICE_SECRET).",
+        ]
+        try:
+            containers = load_json(CONTAINERS_FILE, {})
+        except Exception:
+            containers = {}
+        oo_info = containers.get("onlyoffice") or {}
+        ne_info = containers.get("nextexplorer") or {}
+        oo_ctid = oo_info.get("ctid")
+        ne_ctid = ne_info.get("ctid")
+        if oo_ctid and ne_ctid:
+            lines += [
+                "",
+                "Как отключить интеграцию ONLYOFFICE в nextExplorer:",
+                f"1. Остановите и удалите контейнер ONLYOFFICE (CT {oo_ctid}):",
+                f"   pct stop {oo_ctid}",
+                f"   pct destroy {oo_ctid}",
+                f"2. В контейнере nextExplorer (CT {ne_ctid}) откройте "
+                f"{ONLYOFFICE_ENV_PATH}:",
+                f"   pct exec {ne_ctid} -- nano {ONLYOFFICE_ENV_PATH}",
+                "3. Закомментируйте строки (добавьте # в начало):",
+                f"   # ONLYOFFICE_URL={oo['url']}",
+                f"   # ONLYOFFICE_SECRET={oo['secret']}",
+                "   # ONLYOFFICE_LANG=ru",
+                "   # ONLYOFFICE_FORCE_SAVE=true",
+                "4. Перезапустите nextExplorer:",
+                f"   pct exec {ne_ctid} -- systemctl restart nextexplorer",
+            ]
     content = "\n".join(lines).rstrip() + "\n"
     ensure_credentials_dir()
     tmp = CREDENTIALS_PUBLIC_TXT.with_suffix(".tmp")
@@ -1234,6 +1289,148 @@ rc-service nginx restart >/dev/null 2>&1 || true
     if code in ("", "000"):
         return True, f"Nextcloud настроен на https://{ip} (HTTP пока не ответил)"
     return True, f"Nextcloud настроен на https://{ip} (HTTP {code})"
+
+
+ONLYOFFICE_ENV_PATH = "/etc/nextExplorer/.env"
+ONLYOFFICE_ENV_KEYS = (
+    "PUBLIC_URL",
+    "ONLYOFFICE_URL",
+    "ONLYOFFICE_SECRET",
+    "ONLYOFFICE_LANG",
+    "ONLYOFFICE_FORCE_SAVE",
+)
+
+
+def onlyoffice_url(info: dict | None) -> str:
+    """URL Document Server для nextExplorer и дашборда (порт 8083)."""
+    info = info or {}
+    port = APP_PORTS["onlyoffice"]
+    url = str(info.get("url") or "").strip().rstrip("/")
+    if url:
+        if re.match(r"^https?://[^/:]+:\d+$", url):
+            return url
+        if re.match(r"^https?://[^/]+$", url):
+            return f"{url}:{port}"
+        if url.startswith(("http://", "https://")):
+            return url
+    ip = str(info.get("ip") or "").strip()
+    if ip:
+        return f"http://{ip}:{port}"
+    return ""
+
+
+def read_onlyoffice_secret(ctid: int) -> str:
+    """JWT-секрет из local.json Document Server (fallback: /root/onlyoffice.creds)."""
+    raw = pct_exec(
+        ctid, "cat", "/etc/onlyoffice/documentserver/local.json", timeout=15)
+    if raw:
+        try:
+            data = json.loads(raw)
+            services = data.get("services") or {}
+            coauthoring = services.get("CoAuthoring") or {}
+            secrets = coauthoring.get("secret") or {}
+            for part in ("session", "browser", "inbox", "outbox"):
+                value = (secrets.get(part) or {}).get("string")
+                if value:
+                    return str(value).strip()
+        except Exception:
+            pass
+    raw = pct_exec(ctid, "cat", "/root/onlyoffice.creds", timeout=15)
+    for line in (raw or "").splitlines():
+        if line.strip().lower().startswith("secret:"):
+            return line.split(":", 1)[1].strip()
+    return ""
+
+
+def update_env_text(text: str, values: dict[str, str]) -> str:
+    """Актуализирует KEY=VALUE в .env, сохраняя остальные строки и порядок.
+
+    Заменяет и закомментированные строки-шаблоны upstream (``# KEY=...``).
+    """
+    out: list[str] = []
+    written: set[str] = set()
+    for line in text.splitlines():
+        match = re.match(r"^\s*#?\s*([A-Z][A-Z0-9_]*)\s*=", line)
+        key = match.group(1) if match else None
+        if key in values:
+            if key not in written:
+                out.append(f"{key}={values[key]}")
+                written.add(key)
+            continue
+        out.append(line)
+    missing = [key for key in values if key not in written]
+    if missing:
+        if out and out[-1].strip():
+            out.append("")
+        for key in missing:
+            out.append(f"{key}={values[key]}")
+    return "\n".join(out).rstrip() + "\n"
+
+
+def configure_onlyoffice_integration(containers: dict) -> tuple[bool, str]:
+    """Прописывает ONLYOFFICE_* и PUBLIC_URL в nextExplorer и перезапускает его."""
+    ne = containers.get("nextexplorer") or {}
+    oo = containers.get("onlyoffice") or {}
+    ne_ctid = ne.get("ctid")
+    oo_ctid = oo.get("ctid")
+    if not (ne_ctid and oo_ctid):
+        return False, ""
+    try:
+        ne_ctid, oo_ctid = int(ne_ctid), int(oo_ctid)
+    except (TypeError, ValueError):
+        return False, ""
+    if (pct_status(ne_ctid) != "running"
+            or pct_status(oo_ctid) != "running"):
+        return False, ""
+    secret = read_onlyoffice_secret(oo_ctid)
+    if not secret:
+        return False, "OnlyOffice: не удалось прочитать JWT-секрет"
+    oo_url = onlyoffice_url(oo)
+    if not oo_url:
+        return False, "OnlyOffice: не удалось определить URL"
+    ne_url = str(ne.get("url") or "").strip().rstrip("/")
+    if not ne_url:
+        ne_ip = ne.get("ip") or container_ip(ne_ctid)
+        if ne_ip:
+            ne_url = f"http://{ne_ip}:{APP_PORTS['nextexplorer']}"
+    if ne_url and not re.match(r"^https?://", ne_url):
+        ne_url = "http://" + ne_url
+    if not ne_url:
+        return False, "nextExplorer: не удалось определить публичный URL"
+    current = subprocess.run(
+        ["pct", "exec", str(ne_ctid), "--", "cat", ONLYOFFICE_ENV_PATH],
+        capture_output=True, text=True, timeout=15,
+    )
+    if current.returncode != 0 or not current.stdout:
+        return False, f"nextExplorer: не найден {ONLYOFFICE_ENV_PATH}"
+    values = {
+        "PUBLIC_URL": ne_url,
+        "ONLYOFFICE_URL": oo_url,
+        "ONLYOFFICE_SECRET": secret,
+        "ONLYOFFICE_LANG": "ru",
+        "ONLYOFFICE_FORCE_SAVE": "true",
+    }
+    updated = update_env_text(current.stdout, values)
+    if updated == current.stdout:
+        return True, f"интеграция OnlyOffice уже настроена ({oo_url})"
+    ok, msg = write_ct_file(ne_ctid, ONLYOFFICE_ENV_PATH, updated,
+                            mode=0o600)
+    if not ok:
+        return False, ("OnlyOffice: не удалось записать .env nextExplorer: "
+                       + msg)
+    pct_exec(ne_ctid, "chown", "explorer:explorer", ONLYOFFICE_ENV_PATH,
+             timeout=10)
+    restart = subprocess.run(
+        ["pct", "exec", str(ne_ctid), "--", "systemctl", "restart",
+         "nextexplorer"],
+        capture_output=True, text=True, timeout=45,
+    )
+    if restart.returncode != 0:
+        return False, ("OnlyOffice: .env записан, но nextExplorer не "
+                       "перезапустился: "
+                       + clean_error((restart.stderr or restart.stdout)[-300:]))
+    return True, (f"интеграция OnlyOffice настроена: {oo_url} → "
+                  f"nextExplorer ({ne_url})")
 
 
 def resolve_entry(app: str, ctid: int) -> dict:
@@ -1735,8 +1932,15 @@ ADDON_TRANSIENT_MARKERS = (
     "operation timed out", "ssl routines", "eof", "connection reset",
     "failed to authorize", "failed to fetch anonymous token",
     "auth.docker.io", "registry-1.docker.io", "tls handshake timeout",
-    "i/o timeout",
+    "i/o timeout", "git dns:", "github.com:(  ✖", "github.com:(✖",
+    "interrupted by user (sigint)", "aborted by user (sigint)",
 )
+
+def transient_failure(text: str) -> bool:
+    """Сетевая/TLS-ошибка во время установки, которую имеет смысл повторить."""
+    low = (text or "").lower()
+    return any(marker in low for marker in ADDON_TRANSIENT_MARKERS)
+
 
 # Маркеры частичной установки addon: если файл уже есть, при повторе
 # отвечаем "нет" на Uninstall и "да" на Update вместо повторного Install.
@@ -3101,13 +3305,15 @@ def provision_credentials(containers: dict, catalog: dict | None = None) -> list
     Сервисы с первичной регистрацией (Immich, Jellyfin, Runtipi, Dockge,
     nextExplorer) не трогаем — пользователь создаёт аккаунт сам при первом
     входе. Забираем только сгенерированное при установке/нашей конфигурацией:
-    qBittorrent (/root/qbittorrent.creds), Samba и Uptime Kuma.
+    qBittorrent (/root/qbittorrent.creds), Samba, Uptime Kuma и ONLYOFFICE
+    (URL и JWT-секрет из local.json).
     """
     creds = read_credentials()
     # Если контейнер приложения удалён, его строка в файле доступов устарела.
     for app, info in (("qbittorrent", containers.get("qbittorrent")),
                       ("uptimekuma", containers.get("uptimekuma")),
-                      ("samba", containers.get("samba"))):
+                      ("samba", containers.get("samba")),
+                      ("onlyoffice", containers.get("onlyoffice"))):
         ctid = (info or {}).get("ctid")
         if not (ctid and pct_status(int(ctid)) is not None):
             creds.pop(app, None)
@@ -3132,7 +3338,23 @@ def provision_credentials(containers: dict, catalog: dict | None = None) -> list
     kuma = containers.get("uptimekuma") or {}
     if creds.get("uptimekuma") and kuma.get("url"):
         creds["uptimekuma"]["url"] = kuma["url"]
-    allowed = {"qbittorrent", "samba", "uptimekuma"}
+    oo = containers.get("onlyoffice") or {}
+    oo_ctid = oo.get("ctid")
+    if oo_ctid and pct_status(int(oo_ctid)) is not None:
+        oo_secret = ""
+        if pct_status(int(oo_ctid)) == "running":
+            oo_secret = read_onlyoffice_secret(int(oo_ctid))
+        elif isinstance(creds.get("onlyoffice"), dict):
+            oo_secret = creds["onlyoffice"].get("secret") or ""
+        oo_url = onlyoffice_url(oo)
+        if oo_secret and oo_url:
+            creds["onlyoffice"] = {
+                "app": "onlyoffice", "name": "ONLYOFFICE",
+                "url": oo_url, "secret": oo_secret,
+            }
+        else:
+            creds.pop("onlyoffice", None)
+    allowed = {"qbittorrent", "samba", "uptimekuma", "onlyoffice"}
     for key in list(creds):
         if key not in allowed:
             del creds[key]
@@ -3145,6 +3367,18 @@ def credential_entries(creds: dict, containers: dict | None = None,
     entries = []
     for app in CREDENTIAL_ORDER:
         item = creds.get(app)
+        if app == "onlyoffice":
+            if not isinstance(item, dict) or not item.get("secret"):
+                continue
+            entries.append({
+                "app": app,
+                "name": item.get("name") or CREDENTIAL_NAMES.get(app, app),
+                "login": "",
+                "password": "",
+                "secret": item.get("secret", ""),
+                "url": item.get("url") or "",
+            })
+            continue
         if not isinstance(item, dict) or not item.get("password"):
             continue
         entries.append({
@@ -4007,8 +4241,37 @@ def main() -> int:
         else:
             update(app, status="running", ctid=ctid, ip=net_alloc["ip"],
                    message="создаём контейнер…", progress=0, phase="подготовка")
-            ok, message = run_install(app, ctid, res, ref, LOG_DIR / f"{app}.log",
-                                      progress_cb=cb, net_alloc=net_alloc)
+            attempt = 1
+            while True:
+                ok, message = run_install(app, ctid, res, ref,
+                                          LOG_DIR / f"{app}.log",
+                                          progress_cb=cb, net_alloc=net_alloc)
+                if ok or attempt >= INSTALL_RETRY_ATTEMPTS or CANCEL.is_set():
+                    break
+                try:
+                    log_tail = (LOG_DIR / f"{app}.log").read_text(
+                        errors="replace")[-12000:]
+                except OSError:
+                    log_tail = ""
+                if not transient_failure(log_tail + "\n" + message):
+                    break
+                log_engine_note(
+                    app,
+                    f"сетевая ошибка установки (попытка {attempt}/"
+                    f"{INSTALL_RETRY_ATTEMPTS}), повтор через "
+                    f"{INSTALL_RETRY_DELAY} с: {message[:200]}")
+                cleaned, clean_msg = cleanup_failed_ct(ctid, net_alloc["ip"])
+                if not cleaned:
+                    message += "; " + clean_msg
+                    break
+                attempt += 1
+                update(app, status="running", ctid=ctid, ip=net_alloc["ip"],
+                       message="повтор установки после сетевой ошибки "
+                               f"({attempt}/{INSTALL_RETRY_ATTEMPTS})…",
+                       progress=5, phase="повтор установки")
+                time.sleep(INSTALL_RETRY_DELAY)
+                if CANCEL.is_set():
+                    raise InstallCancelled()
         if ok and app == "dockge":
             ok_st, msg_st = ensure_dockge_stacks(ctid, host)
             if not ok_st:
@@ -4129,6 +4392,11 @@ def main() -> int:
             run_app(app)
     for app in dashboard_apps:
         run_app(app)
+
+    if not CANCEL.is_set():
+        ok_oo, msg_oo = configure_onlyoffice_integration(containers)
+        if msg_oo:
+            log_engine_note("onlyoffice", msg_oo)
 
     if not CANCEL.is_set():
         kuma = containers.get("uptimekuma") or {}

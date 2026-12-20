@@ -133,6 +133,43 @@ if ne:
         "/mnt/nextExplorer_CT_local_folder")
 else:
     add("nextExplorer_local_folder", False, "нет nextexplorer")
+# OnlyOffice + автоматическая связка с nextExplorer (базовый пресет).
+oo_info = containers.get("onlyoffice") or {}
+oo = oo_info.get("ctid")
+if oo and ne:
+    oo_url = oo_info.get("url") or f"http://{oo_info.get('ip')}:8083"
+    add("onlyoffice_url_port", oo_url.endswith(":8083"), oo_url)
+    r = sh(["pct", "exec", str(oo), "--", "curl", "-sS", "--max-time", "8",
+            "http://127.0.0.1:8083/healthcheck"])
+    add("onlyoffice_healthcheck", (r.stdout or "").strip() == "true",
+        (r.stdout or r.stderr).strip())
+    r = sh(["pct", "exec", str(oo), "--", "python3", "-c",
+            "import json; d=json.load(open('/etc/onlyoffice/documentserver/local.json')); "
+            "print(d['services']['CoAuthoring']['secret']['session']['string'])"])
+    oo_secret = (r.stdout or "").strip()
+    r = sh(["pct", "exec", str(ne), "--", "cat", "/etc/nextExplorer/.env"])
+    ne_env = r.stdout or ""
+    add("next_explorer_onlyoffice_url",
+        bool(oo_url) and f"ONLYOFFICE_URL={oo_url}" in ne_env, oo_url)
+    add("next_explorer_onlyoffice_secret",
+        bool(oo_secret) and f"ONLYOFFICE_SECRET={oo_secret}" in ne_env)
+    ne_url = (containers.get("nextexplorer") or {}).get("url") or ""
+    add("next_explorer_public_url",
+        bool(ne_url) and f"PUBLIC_URL={ne_url}" in ne_env, ne_url)
+    add("credentials_onlyoffice",
+        "ONLYOFFICE: URL" in cred and bool(oo_secret) and oo_secret in cred)
+    add("credentials_onlyoffice_disable",
+        "Как отключить интеграцию ONLYOFFICE" in cred
+        and "systemctl restart nextexplorer" in cred)
+    r = sh(["pct", "exec", str(ne), "--", "curl", "-sS", "--max-time", "8",
+            "http://127.0.0.1:3000/api/features"])
+    try:
+        feats = json.loads(r.stdout or "{}")
+    except Exception:
+        feats = {}
+    add("next_explorer_onlyoffice_enabled",
+        bool((feats.get("onlyoffice") or {}).get("enabled")),
+        (feats.get("onlyoffice") or {}))
 # dashboard config includes installed apps section or known apps
 try:
     dash = open("/var/lib/samohosting_installer/dashy-conf.yml", encoding="utf-8").read()
