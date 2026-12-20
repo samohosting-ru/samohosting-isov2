@@ -58,6 +58,10 @@ PY' 2>/dev/null || echo SSHERR)"
       # DONE ok failed skipped ...
       if [[ "${3:-1}" = "0" && $(( ${2:-0} + ${4:-0} )) -gt 0 ]]; then
         DONE=1; break
+      fi
+      if [[ "${3:-0}" -gt 0 ]]; then
+        echo "пресет завершился с ошибками: ok=${2:-?} failed=${3:-?} (не ждём таймаут)" >&2
+        exit 1
       fi ;;
   esac
   sleep 10
