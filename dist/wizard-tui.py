@@ -32,6 +32,7 @@ INSTALL_STATE_FILE = os.environ.get(
     "SELFHOST_INSTALL_STATE_FILE",
     "/var/lib/samohosting_installer/install-state.json",
 )
+CANCEL_FILE = "/var/lib/samohosting_installer/cancel.request"
 LOG_DIR = os.environ.get("SELFHOST_LOG_DIR",
                          "/var/lib/samohosting_installer/logs")
 INSTALL_SCRIPT = "/opt/samohosting_installer/install.py"
@@ -255,6 +256,18 @@ def install_preset_from_state(state):
     }
 
 
+def request_install_cancel():
+    """Попросить движок отменить установку и удалить текущий CT/VM."""
+    try:
+        os.makedirs(os.path.dirname(CANCEL_FILE), exist_ok=True)
+        with open(CANCEL_FILE, "w", encoding="utf-8") as fh:
+            fh.write(f"{datetime.datetime.now().isoformat(timespec='seconds')}\n")
+        update_log("install cancel requested from TUI (debug log view)")
+        return True
+    except OSError:
+        return False
+
+
 def update_log(text):
     try:
         with open(UPDATE_LOG, "a", encoding="utf-8") as fh:
@@ -325,11 +338,12 @@ def launch_install(preset):
     apps = [app for app in (preset.get("apps") or []) if app]
     if not apps:
         return False
-    # Старый/прерванный state не должен показываться на экране установки.
-    try:
-        os.remove(INSTALL_STATE_FILE)
-    except OSError:
-        pass
+    # Старый/прерванный state и старая заявка на отмену не должны влиять на запуск.
+    for path in (INSTALL_STATE_FILE, CANCEL_FILE):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
     # Обновление движка с GitHub может занимать секунды (таймауты curl), поэтому
     # делаем его в отдельном процессе: TUI сразу переключает экран на прогресс,
     # не блокируется и не копит нажатия клавиш. После обновления helper делает
@@ -914,6 +928,7 @@ def draw(scr, sel, msg, ip, state, failed, checked, facts, countdown=None, catal
                 f"{redact_proxy(PROXY) or 'нет'} (P)", a_gray())
 
     if msg:
+        # Сообщения об отмене могут быть длиннее одного экрана шириной 80.
         msg_text = msg[: max(0, w - 4)]
         msg_x = max(2, (w - len(msg_text)) // 2)
         scr.addnstr(h - 10, msg_x, msg_text, w - 1 - msg_x, a_accent())
@@ -1019,7 +1034,7 @@ def tail_log_lines(app_id: str, max_lines: int = 12) -> list[str]:
     return lines[-max_lines:]
 
 
-def draw_install_debug(scr, preset, catalog, state, idx):
+def draw_install_debug(scr, preset, catalog, state, idx, cancel_pending=False):
     scr.erase()
     h, w = scr.getmaxyx()
 
@@ -1033,9 +1048,14 @@ def draw_install_debug(scr, preset, catalog, state, idx):
     line(4, "  DEBUG: подробный лог установки", a_accent())
 
     entries = install_entries(preset, state)
+    running = bool(state and state.get("running"))
     if not entries:
         line(5, "  Нет приложений для просмотра", a_gray())
-        line(h - 1, "  D - обычный экран   Enter/Esc - в меню", a_gray())
+        line(h - 2, "  D - обычный экран   Enter/Esc - в меню", a_gray())
+        if cancel_pending:
+            line(h - 3, "  Отмена установки… удаляю контейнер", a_warn())
+        elif running:
+            line(h - 3, "  [ Отменить установку ]  C — прервать и удалить CT", a_error())
         scr.refresh()
         return
     idx = max(0, min(idx, len(entries) - 1))
@@ -1045,12 +1065,12 @@ def draw_install_debug(scr, preset, catalog, state, idx):
     status = entry.get("status", "queued")
     labels = {"ok": "OK", "failed": "ОШИБКА", "running": "идёт",
               "skipped": "уже был", "queued": "ожидает",
-              "unsupported": "пропущено"}
+              "unsupported": "пропущено", "cancelled": "ОТМЕНЕНО"}
     label = labels.get(status, status)
     if status == "running" and entry.get("progress"):
         label += f" {entry['progress']}%"
     attr = {"ok": a_online(), "failed": a_error(), "running": a_warn(),
-            "unsupported": a_warn()}.get(status, a_white())
+            "unsupported": a_warn(), "cancelled": a_warn()}.get(status, a_white())
     name = app.get("name", app_id)
     line(5, f"  [{idx + 1}/{len(entries)}] {name} ({app_id}) — {label}", attr)
     if entry.get("message"):
@@ -1059,14 +1079,14 @@ def draw_install_debug(scr, preset, catalog, state, idx):
     line(7, f"  Лог: {LOG_DIR}/{app_id}.log", a_gray())
     line(8, "-" * w, a_gray())
 
-    max_log_lines = max(3, h - 12)
+    max_log_lines = max(3, h - 13)
     logs = tail_log_lines(app_id, max_log_lines)
     y = 9
     if not logs:
         line(y, "  (лог пуст — вывод появится в процессе установки)", a_gray())
     else:
         for log_line in logs:
-            if y >= h - 2:
+            if y >= h - 3:
                 break
             low = log_line.lower()
             leak_attr = a_error() if any(
@@ -1075,12 +1095,18 @@ def draw_install_debug(scr, preset, catalog, state, idx):
                 else a_white()
             line(y, "  " + log_line, leak_attr)
             y += 1
+    if cancel_pending:
+        line(h - 3, "  Отмена установки… удаляю текущий контейнер", a_warn())
+    elif running:
+        line(h - 3, "  [ Отменить установку ]  C — прервать и удалить текущий CT/VM", a_error())
+    else:
+        line(h - 3, "  [ Отменить установку ]  —  установка не запущена", a_gray())
     line(h - 2, "  Вверх/Вниз - приложение   D - обычный экран", a_gray())
     line(h - 1, "  Enter/Esc - в меню", a_gray())
     scr.refresh()
 
 
-def draw_install(scr, preset, catalog, facts, state):
+def draw_install(scr, preset, catalog, facts, state, cancel_pending=False):
     scr.erase()
     h, w = scr.getmaxyx()
 
@@ -1117,12 +1143,14 @@ def draw_install(scr, preset, catalog, facts, state):
     else:
         timing = ""
     line(5, f"  {bar}" + (f"   {timing}" if timing else ""), a_accent())
-    if phase and running:
+    if cancel_pending and running:
+        line(6, "  Отмена установки… удаляю текущий контейнер", a_warn())
+    elif phase and running:
         line(6, "  " + phase, a_warn())
 
     labels = {"ok": "OK", "failed": "ОШИБКА", "running": "идёт",
               "skipped": "уже был", "queued": "ожидает",
-              "unsupported": "пропущено"}
+              "unsupported": "пропущено", "cancelled": "ОТМЕНЕНО"}
     y = 7
     for entry in entries:
         if y >= h - 5:
@@ -1131,7 +1159,7 @@ def draw_install(scr, preset, catalog, facts, state):
         name = app.get("name", entry["id"])
         status = entry.get("status", "queued")
         attr = {"ok": a_online(), "failed": a_error(), "running": a_warn(),
-                "unsupported": a_warn()}.get(status, a_gray())
+                "unsupported": a_warn(), "cancelled": a_warn()}.get(status, a_gray())
         label = labels.get(status, status)
         if status == "running" and entry.get("progress"):
             label += f" {entry['progress']}%"
@@ -1144,10 +1172,14 @@ def draw_install(scr, preset, catalog, facts, state):
     if state and not state.get("running"):
         summary = state.get("summary") or {}
         links = state.get("links") or {}
-        finished = "Домашняя лаборатория" in (state.get("name") or "") and not summary.get("failed")
+        cancelled = bool(state.get("cancelled"))
+        finished = ("Домашняя лаборатория" in (state.get("name") or "")
+                    and not summary.get("failed") and not cancelled)
         total = f"  (за {fmt_duration(elapsed)})" if elapsed is not None else ""
-        line(h - 8, ("  Ваша домашняя лаборатория готова!" if finished
-                     else "  Установка завершена.") + total, a_accent())
+        headline = ("  Установка отменена пользователем." if cancelled
+                    else ("  Ваша домашняя лаборатория готова!" if finished
+                          else "  Установка завершена."))
+        line(h - 8, headline + total, a_warn() if cancelled else a_accent())
         if links.get("dashboard"):
             line(h - 7, f"  Ваш дашборд: {links['dashboard']}", a_online())
         if links.get("proxmox"):
@@ -1155,16 +1187,22 @@ def draw_install(scr, preset, catalog, facts, state):
         line(h - 4, f"  Итог: установлено {summary.get('ok', 0)}, "
                     f"уже было {summary.get('skipped', 0)}, "
                     f"с ошибкой {summary.get('failed', 0)}, "
+                    f"отменено {summary.get('cancelled', 0)}, "
                     f"пропущено {summary.get('unsupported', 0)}", a_accent())
-        if summary.get("unsupported"):
+        if cancelled:
+            line(h - 5, "  Текущий контейнер удалён; завершённые приложения сохранены.", a_gray())
+            line(h - 3, "  Для новой попытки выберите установку в главном меню.", a_warn())
+        elif summary.get("unsupported"):
             names = [entry["id"] for entry in entries
                      if entry.get("status") == "unsupported"]
             line(h - 5, "  Пропущены: " + ", ".join(names)[: w - 20], a_warn())
         elif state.get("credentials"):
             line(h - 5, "  Пароли и доступы: раздел на дашборде (nextExplorer)", a_gray())
-        if summary.get("failed"):
+        if summary.get("failed") and not cancelled:
             line(h - 3, "  Повторите установку из главного меню.", a_warn())
             line(h - 2, "  Обсудить ошибки: https://forum.samohosting.ru", a_warn())
+    elif cancel_pending:
+        line(h - 4, "  Отмена установки… удаляю текущий контейнер", a_warn())
     else:
         line(h - 4, "  Установка идёт…", a_warn())
     line(h - 1, "  Esc - вернуться в меню   D - подробный лог", a_gray())
@@ -1209,6 +1247,7 @@ def main():
     install_preset = None
     install_debug = False
     install_debug_idx = 0
+    cancel_requested = False
     initial = running_install_state()
     if initial:
         # При повторном/ручном запуске TUI показываем прогресс идущей установки.
@@ -1296,6 +1335,7 @@ def main():
             "presets_status": PRESETS_STATUS,
             "presets_count": len(PRESETS),
             "debug_view": bool(screen == "install" and install_debug),
+            "cancel_requested": bool(screen == "install" and cancel_requested),
             "disk_blocked": disk_blocked,
             "system_disk_gb": facts[6] if len(facts) > 6 else 0,
             "required_disk_gb": recommended_disk_required_gb(featured_preset(), catalog),
@@ -1412,6 +1452,19 @@ def main():
                         and not engine_alive(install_state)):
                     install_state = dict(install_state)
                     install_state["running"] = False
+                if cancel_requested and not (install_state and install_state.get("running")):
+                    cancelled = bool(install_state and install_state.get("cancelled"))
+                    msg = ("Установка отменена пользователем. Текущий контейнер удалён."
+                           if cancelled else "Установка остановлена.")
+                    try:
+                        os.remove(CANCEL_FILE)
+                    except OSError:
+                        pass
+                    cancel_requested = False
+                    install_debug = False
+                    install_preset = None
+                    screen = "main"
+                    continue
                 current_install_preset = install_preset or featured_preset()
                 if (install_state and install_state.get("name")
                         and install_state.get("name") != current_install_preset.get("name")):
@@ -1421,10 +1474,11 @@ def main():
                     debug_state = install_state
                 if install_debug:
                     draw_install_debug(scr, current_install_preset, catalog,
-                                       debug_state, install_debug_idx)
+                                       debug_state, install_debug_idx,
+                                       cancel_pending=cancel_requested)
                 else:
                     draw_install(scr, current_install_preset, catalog, facts,
-                                 install_state)
+                                 install_state, cancel_pending=cancel_requested)
 
             ch = scr.getch()
 
@@ -1662,6 +1716,8 @@ def main():
                     screen = selection_back
 
             elif screen == "install":
+                if cancel_requested:
+                    continue
                 if ch in (ord("d"), ord("D")):
                     install_debug = not install_debug
                     if install_debug:
@@ -1675,6 +1731,15 @@ def main():
                              if e.get("status") in ("running", "failed")), None)
                         ids = [e.get("id") for e in entries]
                         install_debug_idx = ids.index(target) if target in ids else 0
+                elif install_debug and ch in (ord("c"), ord("C")):
+                    st = load_install_state() or {}
+                    if st.get("running") and engine_alive(st):
+                        if request_install_cancel():
+                            cancel_requested = True
+                        else:
+                            msg = "Не удалось запросить отмену установки"
+                    else:
+                        msg = "Установка уже не выполняется"
                 elif install_debug and ch in (curses.KEY_UP, ord("k")):
                     st = load_install_state() or {}
                     preset = install_preset or featured_preset()

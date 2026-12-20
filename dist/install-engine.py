@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -24,6 +25,10 @@ from pathlib import Path
 
 STATE_DIR = Path("/var/lib/samohosting_installer")
 STATE_FILE = STATE_DIR / "install-state.json"
+CANCEL_FILE = STATE_DIR / "cancel.request"
+CANCEL = threading.Event()
+_ACTIVE_PROCS: dict[int, subprocess.Popen] = {}
+_PROCS_LOCK = threading.Lock()
 LOG_DIR = STATE_DIR / "logs"
 CONTAINERS_FILE = STATE_DIR / "containers.json"
 CATALOG_FILE = STATE_DIR / "catalog.json"
@@ -286,6 +291,93 @@ def detect_progress(log_path: Path, last: int) -> tuple[int, str]:
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class InstallCancelled(Exception):
+    """Пользователь отменил установку из Wizard (режим просмотра логов)."""
+
+
+def _kill_proc_group(proc: subprocess.Popen, sig: int) -> None:
+    try:
+        os.killpg(proc.pid, sig)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            proc.send_signal(sig)
+        except Exception:
+            pass
+
+
+def run_cancelable(cmd, *, input=None, text=False, env=None, stdout=None,
+                   stderr=None, capture_output=False, timeout=None):
+    """subprocess.run с отслеживанием процесса для ручной отмены.
+
+    Дочерний процесс запускается в отдельной сессии, чтобы watcher мог
+    погасить всю группу (timeout + bash + upstream-скрипты) при отмене.
+    """
+    if CANCEL.is_set():
+        raise InstallCancelled()
+    kwargs = {}
+    if input is not None:
+        kwargs["stdin"] = subprocess.PIPE
+    if capture_output:
+        kwargs["stdout"] = subprocess.PIPE
+        kwargs["stderr"] = subprocess.PIPE
+    else:
+        if stdout is not None:
+            kwargs["stdout"] = stdout
+        if stderr is not None:
+            kwargs["stderr"] = stderr
+    proc = subprocess.Popen(cmd, text=text, env=env,
+                            start_new_session=True, **kwargs)
+    with _PROCS_LOCK:
+        _ACTIVE_PROCS[proc.pid] = proc
+    out = err = None
+    try:
+        try:
+            out, err = proc.communicate(input=input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_proc_group(proc, signal.SIGTERM)
+            time.sleep(1)
+            _kill_proc_group(proc, signal.SIGKILL)
+            try:
+                proc.communicate(timeout=10)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            raise
+    finally:
+        with _PROCS_LOCK:
+            _ACTIVE_PROCS.pop(proc.pid, None)
+    if CANCEL.is_set():
+        _kill_proc_group(proc, signal.SIGKILL)
+        raise InstallCancelled()
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+def cancel_watcher(stop_event: threading.Event) -> None:
+    """Следит за файлом cancel.request и гасит активные установки."""
+    while not stop_event.wait(0.3):
+        if CANCEL_FILE.exists() or CANCEL.is_set():
+            break
+    else:
+        return
+    CANCEL.set()
+    with _PROCS_LOCK:
+        procs = list(_ACTIVE_PROCS.values())
+    for proc in procs:
+        _kill_proc_group(proc, signal.SIGTERM)
+    deadline = time.time() + 2.0
+    while time.time() < deadline:
+        with _PROCS_LOCK:
+            if not _ACTIVE_PROCS:
+                return
+        stop_event.wait(0.1)
+    with _PROCS_LOCK:
+        procs = list(_ACTIVE_PROCS.values())
+    for proc in procs:
+        _kill_proc_group(proc, signal.SIGKILL)
 
 
 def write_state(data: dict) -> None:
@@ -1592,7 +1684,7 @@ def run_base_container(app: str, ctid: int, res: dict, ref: str,
             try:
                 # input= обязателен: helper не должен читать stdin с /dev/tty1
                 # TUI (иначе upstream stty sane сбрасывает cbreak curses).
-                result = subprocess.run(
+                result = run_cancelable(
                     ["timeout", "-k", "10", str(INSTALL_TIMEOUT),
                      "bash", "-c",
                      f'rm -f /tmp/selfhost-base-{app}.sh; '
@@ -1615,12 +1707,16 @@ def run_base_container(app: str, ctid: int, res: dict, ref: str,
         if injector:
             injector.join(timeout=10)
     if result.returncode == 0 and pct_status(ctid) is not None:
+        if CANCEL.is_set():
+            raise InstallCancelled()
         # Docker внутри LXC требует nesting (и keyctl для части образов).
         subprocess.run(["pct", "set", str(ctid), "--features", "nesting=1,keyctl=1"],
                        capture_output=True)
         subprocess.run(["pct", "stop", str(ctid)], capture_output=True)
         subprocess.run(["pct", "start", str(ctid)], capture_output=True)
         for _ in range(30):
+            if CANCEL.is_set():
+                raise InstallCancelled()
             if container_ip(ctid):
                 break
             time.sleep(2)
@@ -1690,7 +1786,7 @@ def run_addon(app: str, ctid: int, ref: str, log_path: Path,
                 "[ -s /tmp/addon.sh ] || exit 75; bash /tmp/addon.sh"
             )
             try:
-                result = subprocess.run(
+                result = run_cancelable(
                     ["timeout", "-k", "10", str(INSTALL_TIMEOUT),
                      "pct", "exec", str(ctid), "--", "bash", "-c", cmd],
                     input=addon_stdin(app, ctid), text=True, stdout=log,
@@ -1734,6 +1830,8 @@ def run_addon(app: str, ctid: int, ref: str, log_path: Path,
         ip = container_ip(ctid)
         if ip and port:
             for _ in range(8):
+                if CANCEL.is_set():
+                    raise InstallCancelled()
                 probe = subprocess.run(
                     ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
                      "--max-time", "3", f"http://{ip}:{port}/"],
@@ -1760,6 +1858,8 @@ def run_addon(app: str, ctid: int, ref: str, log_path: Path,
             return "000"
         code = "000"
         for _ in range(timeout_s // 2):
+            if CANCEL.is_set():
+                raise InstallCancelled()
             probe = subprocess.run(
                 ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
                  "--max-time", "5", f"http://{ip}:{port}/"],
@@ -2365,7 +2465,7 @@ def start_samba_stack(ctid: int) -> tuple[bool, str]:
     last_error = ""
     for attempt in range(1, 4):
         try:
-            up = subprocess.run(
+            up = run_cancelable(
                 ["pct", "exec", str(ctid), "--", "bash", "-c",
                  f"cd {SAMBA_STACK_DIR} && docker compose up -d --quiet-pull"],
                 capture_output=True, text=True, timeout=900, env=env,
@@ -2386,6 +2486,8 @@ def start_samba_stack(ctid: int) -> tuple[bool, str]:
         return False, "SMB: docker compose: " + last_error
 
     for _ in range(40):
+        if CANCEL.is_set():
+            raise InstallCancelled()
         if samba_stack_running(ctid):
             probe = subprocess.run(
                 ["pct", "exec", str(ctid), "--", "bash", "-c",
@@ -2683,7 +2785,7 @@ def run_install(app_id: str, ctid: int, res: dict, ref: str, log_path: Path,
             log.write(f"# {now()} {app_id} ctid={ctid}\n# {script}\n")
             log.flush()
             try:
-                result = subprocess.run(
+                result = run_cancelable(
                     ["timeout", "-k", "10", str(INSTALL_TIMEOUT),
                      "bash", "-c",
                      f'rm -f /tmp/selfhost-{app_id}.sh; '
@@ -2766,7 +2868,7 @@ def run_vm_install(app_id: str, vmid: int, res: dict, ref: str,
             log.write(f"# {now()} {app_id} vmid={vmid}\n# {script}\n")
             log.flush()
             try:
-                result = subprocess.run(
+                result = run_cancelable(
                     ["timeout", "-k", "10", str(INSTALL_TIMEOUT),
                      "bash", "-c",
                      f'rm -f /tmp/selfhost-{app_id}.sh; '
@@ -3539,6 +3641,26 @@ def main() -> int:
 
     ensure_diagnostics_off()
     ensure_noninteractive_tools()
+    # Файл отмены мог остаться от прошлого запуска; новый запуск стартует чисто.
+    try:
+        CANCEL_FILE.unlink()
+    except OSError:
+        pass
+    CANCEL.clear()
+    with _PROCS_LOCK:
+        _ACTIVE_PROCS.clear()
+
+    def _on_cancel_signal(signum, frame):
+        CANCEL.set()
+
+    try:
+        signal.signal(signal.SIGTERM, _on_cancel_signal)
+        signal.signal(signal.SIGINT, _on_cancel_signal)
+    except (ValueError, OSError):
+        pass
+    cancel_stop = threading.Event()
+    threading.Thread(target=cancel_watcher, args=(cancel_stop,),
+                     daemon=True, name="cancel-watcher").start()
     catalog = load_json(CATALOG_FILE, {})
     containers = load_json(CONTAINERS_FILE, {})
     for app, info in list(containers.items()):
@@ -3565,7 +3687,8 @@ def main() -> int:
         "eta_seconds": None,
         "apps": [{"id": app, "status": "queued", "ctid": None, "message": ""}
                  for app in apps],
-        "summary": {"ok": 0, "failed": 0, "skipped": 0, "unsupported": 0},
+        "summary": {"ok": 0, "failed": 0, "skipped": 0,
+                    "unsupported": 0, "cancelled": 0},
     }
     write_state(state)
     start_proxy_bridge()
@@ -3583,7 +3706,7 @@ def main() -> int:
         acc = 0.0
         for item in state["apps"]:
             st = item.get("status")
-            if st in ("ok", "failed", "skipped", "unsupported"):
+            if st in ("ok", "failed", "skipped", "unsupported", "cancelled"):
                 acc += 1.0
             elif st == "running":
                 acc += (item.get("progress") or 0) / 100.0
@@ -3631,6 +3754,8 @@ def main() -> int:
         return None
 
     def process_app(app: str) -> None:
+        if CANCEL.is_set():
+            raise InstallCancelled()
         with DATA_LOCK:
             existing = dict(containers.get(app) or {})
         ctid = existing.get("ctid")
@@ -3697,6 +3822,8 @@ def main() -> int:
                    phase="SMB Share")
             ok, message = install_samba(int(ctid), containers, catalog, ref,
                                         progress_cb=cb)
+            if ok and CANCEL.is_set():
+                raise InstallCancelled()
             if ok:
                 with DATA_LOCK:
                     ok_ip, ip_info = assign_static_ip(int(ctid), containers)
@@ -3772,6 +3899,8 @@ def main() -> int:
             ok, message = run_vm_install(app, int(vmid), res, ref,
                                          LOG_DIR / f"{app}.log",
                                          progress_cb=cb)
+            if ok and CANCEL.is_set():
+                raise InstallCancelled()
             if ok:
                 with DATA_LOCK:
                     containers[app] = resolve_vm_entry(app, int(vmid))
@@ -3887,6 +4016,8 @@ def main() -> int:
                                       "не созданы: " + msg_st)
             else:
                 message += f"; {msg_st}"
+        if ok and CANCEL.is_set():
+            raise InstallCancelled()
         if ok:
             with DATA_LOCK:
                 ok_ip, ip_info = assign_static_ip(ctid, containers)
@@ -3924,45 +4055,66 @@ def main() -> int:
             update(app, status="failed", message=message, progress=100, phase="")
         set_current(app, False)
 
-    def run_app(app: str) -> None:
+    def finish_aborted(app: str, cancelled: bool, error: str = "") -> None:
+        clean_note = ""
         try:
-            process_app(app)
-        except Exception as exc:  # поток не должен ронять движок
-            try:
-                LOG_DIR.mkdir(parents=True, exist_ok=True)
-                with (LOG_DIR / "engine-errors.log").open("a", encoding="utf-8") as log:
-                    log.write(f"{now()} {app}: {exc!r}\n")
-            except OSError:
-                pass
-            clean_note = ""
-            try:
-                with DATA_LOCK:
-                    known = app in containers
-                with STATE_LOCK:
-                    item = next((a for a in state.get("apps", [])
-                                 if a.get("id") == app), {})
-                if not known:
-                    ctid_bad = item.get("ctid")
-                    ip_bad = item.get("ip")
-                    if ctid_bad and pct_status(int(ctid_bad)) is not None:
-                        _, clean_msg = cleanup_failed_ct(int(ctid_bad), ip_bad)
-                        if clean_msg:
-                            clean_note = "; " + clean_msg
-                    if ip_bad:
-                        with DATA_LOCK:
-                            reserved_ips.discard(ip_bad)
-                        clear_neighbor(ip_bad)
-                    vmid_bad = item.get("vmid")
-                    if vmid_bad and qm_status(int(vmid_bad)) is not None:
-                        _, clean_msg = cleanup_failed_vm(int(vmid_bad))
-                        if clean_msg:
-                            clean_note = "; " + clean_msg
-            except Exception:
-                pass
+            with DATA_LOCK:
+                known = app in containers
+            with STATE_LOCK:
+                item = next((a for a in state.get("apps", [])
+                             if a.get("id") == app), {})
+            if not known:
+                ctid_bad = item.get("ctid")
+                ip_bad = item.get("ip")
+                if ctid_bad:
+                    # cleanup_failed_ct также убирает orphan-LV и ARP-запись.
+                    _, clean_msg = cleanup_failed_ct(int(ctid_bad), ip_bad)
+                    if clean_msg:
+                        clean_note = "; " + clean_msg
+                if ip_bad:
+                    with DATA_LOCK:
+                        reserved_ips.discard(ip_bad)
+                    clear_neighbor(ip_bad)
+                vmid_bad = item.get("vmid")
+                if vmid_bad and qm_status(int(vmid_bad)) is not None:
+                    _, clean_msg = cleanup_failed_vm(int(vmid_bad))
+                    if clean_msg:
+                        clean_note = "; " + clean_msg
+        except Exception:
+            pass
+        if cancelled:
+            bump("cancelled")
+            update(app, status="cancelled",
+                   message=("отменено пользователем" + clean_note),
+                   progress=100, phase="")
+            set_current(app, False)
+        else:
             bump("failed")
             update(app, status="failed",
-                   message=(f"внутренняя ошибка: {exc}"[:120] + clean_note),
+                   message=(f"внутренняя ошибка: {error}"[:120] + clean_note),
                    progress=100, phase="")
+
+    def run_app(app: str) -> None:
+        if CANCEL.is_set():
+            bump("cancelled")
+            update(app, status="cancelled",
+                   message="отменено пользователем", progress=100, phase="")
+            return
+        try:
+            process_app(app)
+        except InstallCancelled:
+            finish_aborted(app, cancelled=True)
+        except Exception as exc:  # поток не должен ронять движок
+            if CANCEL.is_set():
+                finish_aborted(app, cancelled=True)
+            else:
+                try:
+                    LOG_DIR.mkdir(parents=True, exist_ok=True)
+                    with (LOG_DIR / "engine-errors.log").open("a", encoding="utf-8") as log:
+                        log.write(f"{now()} {app}: {exc!r}\n")
+                except OSError:
+                    pass
+                finish_aborted(app, cancelled=False, error=str(exc))
 
     from concurrent.futures import ThreadPoolExecutor
     non_dashboard = [app for app in apps if app not in DASHBOARD_APPS]
@@ -3978,41 +4130,56 @@ def main() -> int:
     for app in dashboard_apps:
         run_app(app)
 
-    kuma = containers.get("uptimekuma") or {}
-    if kuma.get("ctid") and pct_status(int(kuma["ctid"])) is not None:
-        ok_kuma, kuma_message = configure_uptimekuma(
-            int(kuma["ctid"]), containers, host, catalog)
-        if not ok_kuma:
-            try:
-                with (LOG_DIR / "uptimekuma-monitors.log").open("a", encoding="utf-8") as log:
-                    log.write(f"{now()} {kuma_message}\n")
-            except OSError:
-                pass
+    if not CANCEL.is_set():
+        kuma = containers.get("uptimekuma") or {}
+        if kuma.get("ctid") and pct_status(int(kuma["ctid"])) is not None:
+            ok_kuma, kuma_message = configure_uptimekuma(
+                int(kuma["ctid"]), containers, host, catalog)
+            if not ok_kuma:
+                try:
+                    with (LOG_DIR / "uptimekuma-monitors.log").open("a", encoding="utf-8") as log:
+                        log.write(f"{now()} {kuma_message}\n")
+                except OSError:
+                    pass
 
-    ne_info = containers.get("nextexplorer") or {}
-    if ne_info.get("ctid") and pct_status(int(ne_info["ctid"])) is not None:
-        mount_credentials_dir(int(ne_info["ctid"]))
-    cred_entries = provision_credentials(containers, catalog)
-    state["credentials"] = cred_entries
+    if not CANCEL.is_set():
+        ne_info = containers.get("nextexplorer") or {}
+        if ne_info.get("ctid") and pct_status(int(ne_info["ctid"])) is not None:
+            mount_credentials_dir(int(ne_info["ctid"]))
+        cred_entries = provision_credentials(containers, catalog)
+        state["credentials"] = cred_entries
 
-    dashy = containers.get("dashy") or {}
-    if dashy.get("ctid") and pct_status(int(dashy["ctid"])) is not None:
-        sync_containers(containers, catalog)
-        message = configure_dashy(int(dashy["ctid"]), containers, host, catalog)
-        update("dashy", message=((dashy.get("message") or "") + "; " + message).strip("; "))
+    if not CANCEL.is_set():
+        dashy = containers.get("dashy") or {}
+        if dashy.get("ctid") and pct_status(int(dashy["ctid"])) is not None:
+            sync_containers(containers, catalog)
+            message = configure_dashy(int(dashy["ctid"]), containers, host, catalog)
+            update("dashy", message=((dashy.get("message") or "") + "; " + message).strip("; "))
     state["links"] = {
         "dashboard": ((containers.get("dashy") or {}).get("url")
                       if "dashy" in apps else None),
         "proxmox": f"https://{host}:8006" if host else None,
     }
+    cancelled_run = CANCEL.is_set()
     with STATE_LOCK:
         recalc_locked()
+        if cancelled_run:
+            state["cancelled"] = True
+            for item in state["apps"]:
+                if item.get("status") == "queued":
+                    item["status"] = "cancelled"
+                    item["message"] = "отменено пользователем"
+                    item["progress"] = 100
+                    state["summary"]["cancelled"] += 1
+            recalc_locked()
         state["progress"] = 100
         state["eta_seconds"] = 0
         state["running"] = False
         state["finished_at"] = now()
         write_state(state)
     print(json.dumps(state["summary"], ensure_ascii=False))
+    if cancelled_run:
+        return 130
     return 0 if state["summary"]["failed"] == 0 else 1
 
 
