@@ -1386,6 +1386,56 @@ def update_env_text(text: str, values: dict[str, str]) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
+def restart_unit_fresh(ctid: int, unit: str,
+                       timeout: int = 30) -> tuple[bool, str]:
+    """Перезапускает unit, не зависая на graceful shutdown с открытыми SSE.
+
+    nextExplorer при активных вкладках браузера может долго не завершаться по
+    SIGTERM (systemd ждёт до 90 с). Для применения нового .env достаточно
+    принудительно завершить процесс: Restart=always поднимет его заново.
+    """
+    def show() -> dict:
+        res = subprocess.run(
+            ["pct", "exec", str(ctid), "--", "systemctl", "show", unit,
+             "-p", "ActiveState", "-p", "MainPID", "--no-pager"],
+            capture_output=True, text=True, timeout=10,
+        )
+        data = {}
+        for line in (res.stdout or "").splitlines():
+            if "=" in line:
+                key, value = line.split("=", 1)
+                data[key.strip()] = value.strip()
+        return data
+
+    before = show()
+    old_pid = before.get("MainPID", "0")
+    if before.get("ActiveState") != "inactive":
+        subprocess.run(
+            ["pct", "exec", str(ctid), "--", "systemctl", "kill",
+             "--signal=SIGKILL", unit],
+            capture_output=True, text=True, timeout=15,
+        )
+    deadline = time.time() + timeout
+    start_sent = False
+    while time.time() < deadline:
+        current = show()
+        state = current.get("ActiveState", "")
+        pid = current.get("MainPID", "0")
+        if state == "active" and pid not in ("", "0") and pid != old_pid:
+            return True, ""
+        if state in ("inactive", "failed") and not start_sent:
+            subprocess.run(
+                ["pct", "exec", str(ctid), "--", "systemctl", "start", unit],
+                capture_output=True, text=True, timeout=15,
+            )
+            start_sent = True
+        time.sleep(1)
+    current = show()
+    return False, (f"{unit}: не перезапустился за {timeout} с "
+                   f"(ActiveState={current.get('ActiveState')}, "
+                   f"MainPID={current.get('MainPID')})")
+
+
 def configure_onlyoffice_integration(containers: dict) -> tuple[bool, str]:
     """Прописывает ONLYOFFICE_* и PUBLIC_URL в nextExplorer и перезапускает его."""
     ne = containers.get("nextexplorer") or {}
@@ -1439,15 +1489,10 @@ def configure_onlyoffice_integration(containers: dict) -> tuple[bool, str]:
                        + msg)
     pct_exec(ne_ctid, "chown", "explorer:explorer", ONLYOFFICE_ENV_PATH,
              timeout=10)
-    restart = subprocess.run(
-        ["pct", "exec", str(ne_ctid), "--", "systemctl", "restart",
-         "nextexplorer"],
-        capture_output=True, text=True, timeout=45,
-    )
-    if restart.returncode != 0:
+    restarted, restart_msg = restart_unit_fresh(ne_ctid, "nextexplorer")
+    if not restarted:
         return False, ("OnlyOffice: .env записан, но nextExplorer не "
-                       "перезапустился: "
-                       + clean_error((restart.stderr or restart.stdout)[-300:]))
+                       "перезапустился: " + restart_msg)
     return True, (f"интеграция OnlyOffice настроена: {oo_url} → "
                   f"nextExplorer ({ne_url})")
 
