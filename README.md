@@ -1,3 +1,7 @@
+<img width="1280" height="720" alt="start samohosting2" src="https://github.com/user-attachments/assets/20b3b4dc-b3ec-4c18-bb22-2b944007d693" />
+
+
+
 # Proxmox Selfhosting Edition ISO v2
 
 Загрузочный образ, который превращает голый x86-64 сервер в готовый домашний
