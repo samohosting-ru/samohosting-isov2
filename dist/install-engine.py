@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import re
@@ -597,35 +598,91 @@ def vm_config(vmid: int) -> str:
         return ""
 
 
+def host_ipv4_networks() -> list:
+    """IPv4-подсети LAN-интерфейса хоста (чтобы выбрать LAN-адрес гостя)."""
+    nets = []
+    dev = ""
+    try:
+        route = subprocess.run(
+            ["ip", "-4", "route", "show", "default"],
+            capture_output=True, text=True, timeout=10,
+        ).stdout
+        dev_match = re.search(r"\bdev (\S+)", route)
+        dev = dev_match.group(1) if dev_match else ""
+    except Exception:
+        pass
+    cmd = ["ip", "-4", "-o", "addr", "show", "scope", "global"]
+    if dev:
+        cmd += ["dev", dev]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True,
+                             timeout=10).stdout
+    except Exception:
+        return nets
+    for line in out.splitlines():
+        match = re.search(r"\binet\s+(\d{1,3}(?:\.\d{1,3}){3}/\d{1,2})", line)
+        if not match:
+            continue
+        try:
+            net = ipaddress.ip_interface(match.group(1)).network
+        except ValueError:
+            continue
+        if net not in nets:
+            nets.append(net)
+    return nets
+
+
+def parse_vm_guest_ips(data) -> list[str]:
+    """IPv4-адреса гостя из ответа qemu-guest-agent network-get-interfaces."""
+    if isinstance(data, dict):
+        data = data.get("result") or data.get("return") or []
+    result: list[str] = []
+    for iface in data if isinstance(data, list) else []:
+        if not isinstance(iface, dict):
+            continue
+        if (iface.get("name") or "").lower() in ("lo", "loopback"):
+            continue
+        for addr in iface.get("ip-addresses") or []:
+            if not isinstance(addr, dict):
+                continue
+            ip = str(addr.get("ip-address") or "").strip()
+            kind = str(addr.get("ip-address-type") or "").lower()
+            if (kind == "ipv4" and ip
+                    and not ip.startswith(("127.", "169.254."))
+                    and ip not in result):
+                result.append(ip)
+    return result
+
+
 def vm_ip(vmid: int) -> str | None:
-    """IP гостя: через qemu-guest-agent, иначе по MAC из ARP-таблицы хоста."""
+    """IP гостя: через qemu-guest-agent (LAN-подсеть в приоритете), иначе ARP."""
+    agent_ips: list[str] = []
     try:
         result = subprocess.run(
             ["qm", "guest", "cmd", str(vmid), "network-get-interfaces"],
             capture_output=True, text=True, timeout=10,
         )
         if result.returncode == 0 and result.stdout.strip():
-            data = json.loads(result.stdout)
-            if isinstance(data, dict):
-                data = data.get("result") or data.get("return") or []
-            for iface in data if isinstance(data, list) else []:
-                if not isinstance(iface, dict):
-                    continue
-                if (iface.get("name") or "").lower() in ("lo", "loopback"):
-                    continue
-                for addr in iface.get("ip-addresses") or []:
-                    ip = (addr or {}).get("ip-address", "")
-                    kind = (addr or {}).get("ip-address-type", "")
-                    if kind == "ipv4" and ip and not ip.startswith(("127.", "169.254.")):
-                        return ip
+            agent_ips = parse_vm_guest_ips(json.loads(result.stdout))
     except Exception:
         pass
-    # fallback: MAC из net0 -> ip neigh
+    if agent_ips:
+        host_nets = host_ipv4_networks()
+        for ip in agent_ips:
+            try:
+                addr = ipaddress.ip_address(ip)
+            except ValueError:
+                continue
+            if any(addr in net for net in host_nets):
+                return ip
+    # fallback: MAC из net0 -> ip neigh (ловит VM даже без qemu-guest-agent)
     mac = ""
     for line in vm_config(vmid).splitlines():
         if line.startswith("net0:"):
-            match = re.search(r"(?:[a-z0-9-]+)=([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})",
-                              line)
+            match = re.search(
+                r"(?:[a-z0-9-]+)=([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})",
+                line,
+            )
             if match:
                 mac = match.group(1).lower()
             break
@@ -634,13 +691,29 @@ def vm_ip(vmid: int) -> str | None:
             out = subprocess.run(["ip", "neigh", "show"],
                                  capture_output=True, text=True, timeout=10).stdout
             for line in out.splitlines():
-                match = re.match(r"^(\d+\.\d+\.\d+\.\d+)\b.*\blladdr\s+([0-9a-f:]+)",
-                                 line.strip(), re.I)
+                match = re.match(
+                    r"^(\d+\.\d+\.\d+\.\d+)\b.*\blladdr\s+([0-9a-f:]+)",
+                    line.strip(), re.I,
+                )
                 if match and match.group(2).lower() == mac:
                     return match.group(1)
         except Exception:
             pass
-    return None
+    return agent_ips[0] if agent_ips else None
+
+
+def wait_vm_ip(vmid: int, timeout: int = 90) -> str | None:
+    """Ждёт LAN-IP VM (qemu-guest-agent или ARP по MAC после загрузки)."""
+    deadline = time.time() + max(1, timeout)
+    while True:
+        ip = vm_ip(vmid)
+        if ip:
+            return ip
+        if CANCEL.is_set():
+            raise InstallCancelled()
+        if time.time() >= deadline:
+            return None
+        time.sleep(2)
 
 
 def host_arch() -> str:
@@ -1503,12 +1576,20 @@ def resolve_entry(app: str, ctid: int) -> dict:
     return {"ctid": ctid, "ip": ip, "url": url}
 
 
-def resolve_vm_entry(app: str, vmid: int) -> dict:
+def resolve_vm_entry(app: str, vmid: int, ip: str | None = None) -> dict:
     status = qm_status(vmid)
-    ip = vm_ip(vmid) if status == "running" else None
+    if status != "running":
+        ip = None
+    elif ip is None:
+        ip = vm_ip(vmid)
     port = APP_PORTS.get(app)
     scheme = APP_SCHEMES.get(app, "http")
-    url = f"{scheme}://{ip}:{port}" if ip and port else None
+    if ip and port:
+        url = f"{scheme}://{ip}:{port}"
+    elif ip:
+        url = f"{scheme}://{ip}"
+    else:
+        url = None
     return {"vmid": vmid, "ip": ip, "url": url, "type": "vm"}
 
 
@@ -3929,7 +4010,12 @@ def sync_containers(containers: dict, catalog: dict) -> None:
             vmid = info.get("vmid")
             status = qm_status(int(vmid)) if vmid else None
             if status == "running":
-                containers[app] = resolve_vm_entry(app, int(vmid))
+                wait_vm_ip(int(vmid), 8)
+                entry = resolve_vm_entry(app, int(vmid))
+                if not entry.get("ip") and info.get("ip"):
+                    entry["ip"] = info.get("ip")
+                    entry["url"] = info.get("url")
+                containers[app] = entry
             elif status is None and vmid:
                 # VM удалена (например, после неудачной установки) — запись не нужна.
                 del containers[app]
@@ -4228,8 +4314,14 @@ def main() -> int:
 
         if is_vm:
             vmid = existing.get("vmid")
-            if vmid and qm_status(int(vmid)) is not None:
+            vm_status = qm_status(int(vmid)) if vmid else None
+            if vmid and vm_status is not None:
+                if vm_status == "running":
+                    wait_vm_ip(int(vmid), 8)
                 entry = resolve_vm_entry(app, int(vmid))
+                if not entry.get("ip") and existing.get("ip"):
+                    entry["ip"] = existing.get("ip")
+                    entry["url"] = existing.get("url")
                 with DATA_LOCK:
                     containers[app] = entry
                     save_json(CONTAINERS_FILE, containers)
@@ -4267,7 +4359,12 @@ def main() -> int:
             if ok and CANCEL.is_set():
                 raise InstallCancelled()
             if ok:
-                entry = resolve_vm_entry(app, int(vmid))
+                update(app, message="ждём получения IP виртуальной машины…",
+                       phase="ожидание IP", progress=97)
+                vm_addr = wait_vm_ip(int(vmid), 90)
+                entry = resolve_vm_entry(app, int(vmid), ip=vm_addr)
+                if not entry.get("ip"):
+                    message += "; IP виртуальной машины пока не получен"
                 with DATA_LOCK:
                     containers[app] = entry
                     save_json(CONTAINERS_FILE, containers)

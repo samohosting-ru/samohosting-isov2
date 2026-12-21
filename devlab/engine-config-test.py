@@ -173,6 +173,22 @@ def main() -> int:
     assert "iface eth0 inet static" in ifaces
     assert "address 10.77.0.100/24" in ifaces
     assert "gateway 10.77.0.1" in ifaces
+    # qemu-guest-agent: LAN-адрес должен выбираться, а не docker0/hassio.
+    guest = engine.parse_vm_guest_ips([
+        {"name": "lo", "ip-addresses": [
+            {"ip-address": "127.0.0.1", "ip-address-type": "ipv4"}]},
+        {"name": "docker0", "ip-addresses": [
+            {"ip-address": "172.30.232.1", "ip-address-type": "ipv4"}]},
+        {"name": "enp6s18", "ip-addresses": [
+            {"ip-address": "192.168.1.124", "ip-address-type": "ipv4"},
+            {"ip-address": "fe80::1", "ip-address-type": "ipv6"}]},
+    ])
+    assert guest == ["172.30.232.1", "192.168.1.124"], guest
+    assert engine.parse_vm_guest_ips({"result": [
+        {"name": "eth0", "ip-addresses": [
+            {"ip-address": "192.168.1.55", "ip-address-type": "ipv4"}]}]}) \
+        == ["192.168.1.55"]
+    assert engine.parse_vm_guest_ips([]) == []
     assert engine.dhcp_failure("No IP assigned to CT 201 after 60 attempts")
     assert engine.dhcp_failure("No DHCP server answers on its bridge")
     assert not engine.dhcp_failure("curl: (35) TLS connect error")
