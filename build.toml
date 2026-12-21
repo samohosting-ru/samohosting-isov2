@@ -31,7 +31,7 @@ disk       = "auto"
 mode    = "dhcp"
 
 [stack]
-# IP-адреса контейнеров выдаёт DHCP-сервер сети при создании CT.
+# IP-адрес контейнера выдаёт DHCP-сервер сети при создании CT; движок фиксирует его статикой.
 dashboard = "homepage"
 preset    = "starter-lab"
 

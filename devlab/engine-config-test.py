@@ -154,6 +154,25 @@ def main() -> int:
     assert engine.parse_ipv4_output("192.168.1.77 10.0.0.5\n") == "192.168.1.77"
     assert engine.parse_ipv4_output("127.0.0.1 fe80::1\n") is None
     assert engine.parse_ipv4_output("") is None
+    assert engine.parse_container_network(
+        "10.77.0.100/24",
+        "default via 10.77.0.1 dev eth0 proto dhcp src 10.77.0.100") == {
+            "ip": "10.77.0.100", "prefix": 24, "gateway": "10.77.0.1"}
+    assert engine.parse_container_network("", "") is None
+    assert engine.static_net0_value(
+        "name=eth0,bridge=vmbr0,ip=dhcp,type=veth",
+        "10.77.0.100", 24, "10.77.0.1") == (
+            "name=eth0,bridge=vmbr0,ip=10.77.0.100/24,type=veth,"
+            "gw=10.77.0.1")
+    assert engine.static_net0_value(
+        "ip=192.168.1.5/24,gw=192.168.1.1,hwaddr=BC:24:11:00:00:01",
+        "192.168.1.6", 24, "192.168.1.254") == (
+            "ip=192.168.1.6/24,gw=192.168.1.254,"
+            "hwaddr=BC:24:11:00:00:01")
+    ifaces = engine.static_interfaces_text("10.77.0.100", 24, "10.77.0.1")
+    assert "iface eth0 inet static" in ifaces
+    assert "address 10.77.0.100/24" in ifaces
+    assert "gateway 10.77.0.1" in ifaces
     assert engine.dhcp_failure("No IP assigned to CT 201 after 60 attempts")
     assert engine.dhcp_failure("No DHCP server answers on its bridge")
     assert not engine.dhcp_failure("curl: (35) TLS connect error")

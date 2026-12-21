@@ -71,14 +71,19 @@ Community Helper Scripts, рекомендованный пресет, пров�
   (подстановка — `devlab/wizard_dist.py`, `dist/install-engine.py`). Движок создаёт
   `/usr/local/community-scripts/diagnostics` (`DIAGNOSTICS=no`) и кладёт в `PATH` заглушку
   `whiptail`, чтобы helper-скрипты не вставали на интерактивных whiptail-окнах.
-- **IPAM**: IP-адреса контейнеров выдаёт DHCP-сервер сети в момент создания CT.
-  Движок передаёт upstream-хелперам `var_net=dhcp` (без `var_gateway`/`var_ns`), после
-  создания читает фактический IPv4 из CT (`hostname -I` / `ip -4 addr show eth0`) и
-  пишет его в `containers.json` и `logs/network.log`; статических пулов, ping/ARP-проверок
-  и файлов `ip.base`/`ip.pool` нет. Если DHCP не выдал адрес, CT удаляется и установка
-  падает с понятной ошибкой. Для смены аренды: `sync_containers`/`resolve_entry` обновляют
-  IP запущенных CT, host-скрипт CIFS-монта заново берёт IP Samba-CT из контейнера.
-  Для постоянных ссылок после перезагрузки рекомендуются DHCP-резервации по MAC CT.
+- **IPAM**: IP-адрес контейнера выдаёт DHCP-сервер сети в момент создания CT, после
+  чего движок фиксирует именно этот адрес статикой: передаёт upstream-хелперам
+  `var_net=dhcp` (без `var_gateway`/`var_ns`), читает фактические IPv4/prefix/шлюз из CT
+  (`ip -4 -o addr show eth0`, `ip -4 route show default`), пишет `/etc/network/interfaces`,
+  меняет `pct set -net0 ip=<ip>/<prefix>,gw=<gw>`, гасит DHCP-клиент и применяет адрес на
+  живом CT (`assign_static_ip`/`finalize_ct_ip`). Итог пишется в `logs/network.log`
+  (`dhcp: <ip> → static`) и `containers.json`; ссылки/пароли/health-проверки стабильны
+  после перезагрузки (проверено без DHCP-сервера). Если DHCP не выдал адрес — CT удаляется,
+  установка падает с понятной ошибкой; если статику применить не удалось — CT возвращается
+  на DHCP с предупреждением в сообщении. Статических пулов `.200–.250`, ping/ARP-проверок
+  и файлов `ip.base`/`ip.pool` нет. Host-скрипт CIFS-монта всё равно определяет текущий IP
+  Samba-CT по CTID. Для защиты от повторной выдачи адреса роутером после истечения аренды
+  рекомендуются DHCP-резервации по MAC CT.
   Хост при автоустановке получает адрес по DHCP (`network.mode = "dhcp"`), IP/MAC в ISO не вшиваются;
   лабораторный MAC VM живёт только в `devlab/config.sh`, IP ищется `devlab/find-lab-ip.py`.
 - **Порядок**: волны из `after`/`requires`, параллелизм по умолчанию 2. Дашборд создаётся первым,

@@ -464,6 +464,50 @@ def wait_container_ip(ctid: int, timeout: int = 25) -> str | None:
         time.sleep(1)
 
 
+def parse_container_network(addr_text: str,
+                            route_text: str) -> dict | None:
+    """IPv4/prefix и шлюз из вывода `ip -4 addr`/`ip -4 route` внутри CT."""
+    match = re.search(r"(\d{1,3}(?:\.\d{1,3}){3})/(\d{1,2})", addr_text or "")
+    if not match:
+        return None
+    gateway = None
+    gw_match = re.search(r"\bvia (\d{1,3}(?:\.\d{1,3}){3})",
+                         route_text or "")
+    if gw_match:
+        gateway = gw_match.group(1)
+    return {"ip": match.group(1), "prefix": int(match.group(2)),
+            "gateway": gateway}
+
+
+def container_network_state(ctid: int) -> dict | None:
+    """Текущие адрес/prefix/шлюз контейнера (то, что выдал DHCP)."""
+    addr = pct_exec(
+        ctid, "sh", "-c",
+        "ip -4 -o addr show dev eth0 2>/dev/null | "
+        "awk '{print $4}' | head -n1",
+        timeout=10,
+    )
+    route = pct_exec(
+        ctid, "sh", "-c",
+        "ip -4 route show default 2>/dev/null | head -n1",
+        timeout=10,
+    )
+    state = parse_container_network(addr, route)
+    if not state:
+        return None
+    if not state.get("gateway"):
+        host_route = subprocess.run(
+            ["ip", "-4", "route", "show", "default"],
+            capture_output=True, text=True,
+        ).stdout
+        gw = re.search(r"\bvia (\d{1,3}(?:\.\d{1,3}){3})", host_route)
+        if gw:
+            state["gateway"] = gw.group(1)
+    if not state.get("gateway"):
+        return None
+    return state
+
+
 def qm_status(vmid: int) -> str | None:
     try:
         result = subprocess.run(["qm", "status", str(vmid)],
@@ -1018,17 +1062,162 @@ def configure_qbittorrent(ctid: int) -> tuple[bool, str]:
     return True, "загрузки → /mnt/smb_share"
 
 
-def log_network(app: str, ctid: int, ip: str | None) -> None:
-    """Пишет в network.log адрес, фактически выданный CT по DHCP."""
+def log_network(app: str, ctid: int, ip: str | None,
+                static: bool | None = None) -> None:
+    """Пишет в network.log адрес, выданный CT по DHCP, и итог фиксации."""
     try:
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         with (LOG_DIR / "network.log").open("a", encoding="utf-8") as log:
-            if ip:
-                log.write(f"{now()} {app} CT{ctid} dhcp: {ip}\n")
-            else:
+            if not ip:
                 log.write(f"{now()} {app} CT{ctid} dhcp: адрес не получен\n")
+            elif static is True:
+                log.write(f"{now()} {app} CT{ctid} dhcp: {ip} → static\n")
+            elif static is False:
+                log.write(f"{now()} {app} CT{ctid} dhcp: {ip} "
+                          "→ static не применён\n")
+            else:
+                log.write(f"{now()} {app} CT{ctid} dhcp: {ip}\n")
     except OSError:
         pass
+
+
+def static_net0_value(net0: str, ip: str, prefix: int, gateway: str) -> str:
+    """Строка net0 с фиксированным IP/шлюзом вместо DHCP."""
+    value = re.sub(r"(^|,)ip=[^,]*",
+                   lambda m: f"{m.group(1)}ip={ip}/{prefix}", net0)
+    if re.search(r"(^|,)gw=[^,]*", value):
+        value = re.sub(r"(^|,)gw=[^,]*",
+                       lambda m: f"{m.group(1)}gw={gateway}", value)
+    else:
+        value += f",gw={gateway}"
+    return value
+
+
+def static_interfaces_text(ip: str, prefix: int, gateway: str) -> str:
+    """Содержимое /etc/network/interfaces для статического адреса CT."""
+    return (
+        "auto lo\n"
+        "iface lo inet loopback\n\n"
+        "auto eth0\n"
+        "iface eth0 inet static\n"
+        f"    address {ip}/{prefix}\n"
+        f"    gateway {gateway}\n"
+    )
+
+
+def enforce_static_address(ctid: int, ip: str, prefix: int,
+                           gateway: str) -> bool:
+    """Оставляет на eth0 только нужный адрес и шлюз (гасит DHCP-клиент)."""
+    wanted = f"{ip}/{prefix}"
+    for client in ("dhclient", "dhcpcd", "udhcpc"):
+        pct_exec(ctid, "pkill", "-x", client, timeout=10)
+    addrs = pct_exec(
+        ctid, "sh", "-c",
+        "ip -4 -o addr show eth0 | awk '{print $4}'", timeout=10,
+    ).split()
+    for addr in addrs:
+        if addr != wanted:
+            pct_exec(ctid, "ip", "addr", "del", addr, "dev", "eth0",
+                     timeout=10)
+    pct_exec(ctid, "ip", "addr", "replace", wanted, "dev", "eth0",
+             timeout=10)
+    pct_exec(ctid, "ip", "route", "replace", "default", "via", gateway,
+             timeout=10)
+    for _ in range(20):
+        if CANCEL.is_set():
+            raise InstallCancelled()
+        seen = pct_exec(
+            ctid, "sh", "-c",
+            "ip -4 -o addr show eth0 | awk '{print $4}'", timeout=8,
+        ).strip()
+        if seen == wanted:
+            return True
+        time.sleep(1)
+    return False
+
+
+def assign_static_ip(ctid: int) -> tuple[bool, str]:
+    """Фиксирует IPv4, выданный CT по DHCP, статикой в CT и его net0."""
+    params = container_network_state(ctid)
+    if not params:
+        return False, "не удалось прочитать IP/шлюз CT из DHCP-аренды"
+    ip, prefix, gateway = params["ip"], params["prefix"], params["gateway"]
+    config = subprocess.run(["pct", "config", str(ctid)],
+                            capture_output=True, text=True).stdout
+    net = re.search(r"^net0: (.*)$", config, re.M)
+    if not net:
+        return False, "нет net0"
+    net0 = net.group(1)
+    backup = "/etc/network/interfaces.selfhost-dhcp.bak"
+    had_ifaces = subprocess.run(
+        ["pct", "exec", str(ctid), "--", "test", "-f",
+         "/etc/network/interfaces"],
+        capture_output=True, timeout=15,
+    ).returncode == 0
+    if had_ifaces:
+        pct_exec(ctid, "cp", "/etc/network/interfaces", backup, timeout=10)
+    interfaces = static_interfaces_text(ip, prefix, gateway)
+    write = subprocess.run(
+        ["pct", "exec", str(ctid), "--", "sh", "-c",
+         "cat > /etc/network/interfaces"],
+        input=interfaces, text=True, capture_output=True,
+    )
+    if write.returncode != 0:
+        if had_ifaces:
+            pct_exec(ctid, "sh", "-c",
+                     f"cp {backup} /etc/network/interfaces && "
+                     f"rm -f {backup}", timeout=10)
+        else:
+            pct_exec(ctid, "rm", "-f", "/etc/network/interfaces", timeout=10)
+        return False, ("не записан /etc/network/interfaces: "
+                       + clean_error((write.stderr or write.stdout)[-160:]))
+    new_net0 = static_net0_value(net0, ip, prefix, gateway)
+    apply = subprocess.run(
+        ["pct", "set", str(ctid), "-net0", new_net0],
+        capture_output=True, text=True,
+    )
+    if apply.returncode != 0:
+        if had_ifaces:
+            pct_exec(ctid, "sh", "-c",
+                     f"cp {backup} /etc/network/interfaces && "
+                     f"rm -f {backup}", timeout=10)
+        else:
+            pct_exec(ctid, "rm", "-f", "/etc/network/interfaces", backup,
+                     timeout=10)
+        return False, ("pct set net0: "
+                       + clean_error((apply.stderr or apply.stdout)[-160:]))
+    if enforce_static_address(ctid, ip, prefix, gateway):
+        pct_exec(ctid, "rm", "-f", backup, timeout=10)
+        return True, ip
+    # Живое переключение не удалось — возвращаем исходную сеть (DHCP).
+    if had_ifaces:
+        pct_exec(ctid, "sh", "-c",
+                 f"cp {backup} /etc/network/interfaces && rm -f {backup}",
+                 timeout=10)
+    else:
+        pct_exec(ctid, "rm", "-f", "/etc/network/interfaces", backup,
+                 timeout=10)
+    subprocess.run(["pct", "set", str(ctid), "-net0", net0],
+                   capture_output=True)
+    subprocess.run(["timeout", "120", "pct", "stop", str(ctid)],
+                   capture_output=True)
+    subprocess.run(["pct", "start", str(ctid)], capture_output=True)
+    wait_container_ip(ctid, 20)
+    return False, "статический IP не применился на живом CT"
+
+
+def finalize_ct_ip(app: str, ctid: int,
+                   timeout: int = 25) -> tuple[str | None, str]:
+    """Ждёт DHCP-адрес CT и фиксирует его статикой; пишет network.log."""
+    ip = wait_container_ip(ctid, timeout)
+    if not ip:
+        log_network(app, ctid, None)
+        return None, "не удалось получить IP по DHCP"
+    ok, info = assign_static_ip(ctid)
+    log_network(app, ctid, ip, static=ok)
+    if ok:
+        return ip, ""
+    return ip, f"IP по DHCP получен ({ip}), но не зафиксирован статикой: {info}"
 
 
 DHCP_ERROR_MARKERS = (
@@ -3923,8 +4112,8 @@ def main() -> int:
             running = existed_before and samba_stack_running(int(ctid))
             if running:
                 with DATA_LOCK:
+                    ip_addr, static_note = finalize_ct_ip(app, int(ctid), 10)
                     entry = resolve_entry("samba", int(ctid))
-                    log_network(app, int(ctid), entry.get("ip"))
                     containers["samba"] = entry
                     save_json(CONTAINERS_FILE, containers)
                 ok_v, msg_v = ensure_samba_volume(int(ctid))
@@ -3957,6 +4146,8 @@ def main() -> int:
                     suffix += f"; {msg_m}"
                 else:
                     suffix += f"; {msg_m}"
+                if static_note:
+                    suffix += f"; {static_note}"
                 update(app, status="skipped", ctid=int(ctid),
                        ip=samba_ip,
                        port=service_port("samba",
@@ -3984,14 +4175,16 @@ def main() -> int:
                 message = describe_dhcp_failure(app, message)
             if ok and CANCEL.is_set():
                 raise InstallCancelled()
-            if ok and not wait_container_ip(int(ctid), 25):
-                ok = False
-                message = "SMB: контейнер не получил IP по DHCP"
+            static_note = ""
+            if ok:
+                ip_addr, static_note = finalize_ct_ip(app, int(ctid), 25)
+                if not ip_addr:
+                    ok = False
+                    message = "SMB: " + static_note
             if ok:
                 with DATA_LOCK:
                     entry = resolve_entry("samba", int(ctid))
-                    samba_ip = entry.get("ip") or ""
-                    log_network(app, int(ctid), samba_ip)
+                    samba_ip = entry.get("ip") or ip_addr or ""
                     containers["samba"] = entry
                     save_json(CONTAINERS_FILE, containers)
                     smb_url = entry.get("smb")
@@ -4001,11 +4194,13 @@ def main() -> int:
                 if not ok_m:
                     log_engine_note("samba", msg_m)
                 bump("ok")
+                ok_message = f"общая папка SMB: {smb_url}; {msg_m}"
+                if static_note:
+                    ok_message += f"; {static_note}"
                 update(app, status="ok", ip=samba_ip,
                        port=service_port("samba",
                                          containers.get("samba") or {}),
-                       message=f"общая папка SMB: {smb_url}; {msg_m}",
-                       progress=100, phase="")
+                       message=ok_message, progress=100, phase="")
             else:
                 if not existed_before:
                     ok_clean, clean_msg = cleanup_failed_ct(ctid)
@@ -4093,11 +4288,12 @@ def main() -> int:
             return
 
         ct_status = pct_status(int(ctid)) if ctid else None
+        static_note = ""
         if ctid and ct_status is not None:
             with DATA_LOCK:
                 if ct_status == "running":
+                    ip_addr, static_note = finalize_ct_ip(app, int(ctid), 10)
                     entry = resolve_entry(app, int(ctid))
-                    log_network(app, int(ctid), entry.get("ip"))
                 else:
                     entry = dict(containers.get(app) or {})
                     entry["ctid"] = int(ctid)
@@ -4107,7 +4303,7 @@ def main() -> int:
                 mount_share(int(ctid))
                 if app == "qbittorrent":
                     configure_qbittorrent(int(ctid))
-            extra_msg = ""
+            extra_msg = f"; {static_note}" if static_note else ""
             if app == "alpine-nextcloud":
                 app_ip = (containers.get(app) or {}).get("ip") or ""
                 ok_nc, msg_nc = configure_alpine_nextcloud(int(ctid), app_ip)
@@ -4223,14 +4419,16 @@ def main() -> int:
                 message += f"; {msg_st}"
         if ok and CANCEL.is_set():
             raise InstallCancelled()
-        if ok and not wait_container_ip(ctid, 25):
-            ok = False
-            message = ((message + "; ") if message else "") + \
-                "не удалось получить IP по DHCP"
+        if ok:
+            ip_addr, static_note = finalize_ct_ip(app, ctid, 25)
+            if not ip_addr:
+                ok = False
+                message = ((message + "; ") if message else "") + static_note
+            elif static_note:
+                message += ("; " if message else "") + static_note
         if ok:
             with DATA_LOCK:
                 entry = resolve_entry(app, ctid)
-                log_network(app, ctid, entry.get("ip"))
                 containers[app] = entry
                 save_json(CONTAINERS_FILE, containers)
             if app in SHARE_APPS:
