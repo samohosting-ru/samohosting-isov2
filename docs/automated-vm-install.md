@@ -231,7 +231,7 @@ proxmox-auto-install-assistant prepare-iso proxmox-ve_9.2-1.iso \
    Без этого русский TUI выглядит пустыми прямоугольниками (стандартный `Lat15` без кириллицы);
 4. раскладывает **fallback-копии** TUI, движка, снапшота каталога и пресетов и сохраняет
    URL-ы обновления в `/etc/samohosting_installer/{tui,engine,catalog}.url`
-   (плюс `presets.url`, `ip.base`, `domain`);
+   (плюс `presets.url`, `domain`);
 5. **запускает (не включает в автозагрузку)** `selfhost-wizard-tui.service` на tty1
    (веб-заглушки нет); юнит лежит в `/etc/systemd/system`, но symlink в
    `multi-user.target.wants` не создаётся. После перезагрузки wizard сам не стартует,

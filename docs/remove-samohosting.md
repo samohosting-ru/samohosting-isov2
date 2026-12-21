@@ -42,8 +42,8 @@ curl -fsSL https://raw.githubusercontent.com/samohosting-ru/samohosting-isov2/ma
 - `/var/lib/samohosting_installer` — состояние установки, `containers.json`,
   кэш каталога/пресетов, логи, конфиги дашборда, ключ Kuma и резервные копии
   firstboot-хука;
-- `/etc/samohosting_installer/*` — URL-ы обновлений, `proxy.url`, `ip.base`,
-  `ip.pool`, `domain`, `console-font` и прочие настройки Wizard;
+- `/etc/samohosting_installer/*` — URL-ы обновлений, `proxy.url`, `domain`,
+  `console-font` и прочие настройки Wizard;
 - `/usr/local/bin/start-samohosting`, `/usr/local/bin/remove-samohosting` и
   старые имена команд (`start-install`, `samohosting-wizard`);
 - `/root/selfhost-firstboot.done`, `/root/selfhost-firstboot.report`;

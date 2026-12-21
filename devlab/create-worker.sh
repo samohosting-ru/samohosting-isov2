@@ -1,22 +1,21 @@
 #!/usr/bin/env bash
 # Создать временную VM-воркер для пакетного E2E-прогона приложений.
 #
-#   bash devlab/create-worker.sh <vmid> <mac> <ip-pool> [mem_mb] [cores] [disk_gb]
+#   bash devlab/create-worker.sh <vmid> <mac> [mem_mb] [cores] [disk_gb]
 # Пример:
-#   bash devlab/create-worker.sh 910 BC:24:11:51:09:10 231-236 6144 4 120
+#   bash devlab/create-worker.sh 910 BC:24:11:51:09:10 6144 4 120
 #
 # Ставит PVE с нашего ISO (как devlab/run.sh), после загрузки останавливает
 # TUI, чистит состояние, заливает актуальные dist/install-engine.py и
-# dist/catalog.json, настраивает прокси и отдельный диапазон статических IP.
+# dist/catalog.json, настраивает прокси. IP контейнеров выдаёт DHCP сети.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/config.sh"
 
 WID="${1:?vmid}"
 MAC="${2:?mac}"
-POOL="${3:?ip-pool, например 231-236}"
-WMEM="${4:-6144}"
-WCORES="${5:-4}"
-WDISK="${6:-120}"
+WMEM="${3:-6144}"
+WCORES="${4:-4}"
+WDISK="${5:-120}"
 
 [[ -f "$BUILD_ISO_PATH" ]] || { echo "нет $BUILD_ISO_PATH — сначала build-iso.sh" >&2; exit 1; }
 if qm status "$WID" >/dev/null 2>&1; then
@@ -31,7 +30,7 @@ ssh_to() {
   ssh -i "$SSH_KEY" "${SSH_OPTS[@]}" "root@$ip" "$@"
 }
 
-echo "[worker $WID] создаю VM: mem=${WMEM}MB cores=${WCORES} disk=${WDISK}G pool=$POOL"
+echo "[worker $WID] создаю VM: mem=${WMEM}MB cores=${WCORES} disk=${WDISK}G"
 qm create "$WID" \
   --name "worker-$WID" \
   --ostype l26 \
@@ -127,9 +126,6 @@ ssh_to "$ip" 'cat > /opt/samohosting_installer/install.py' < "$ROOT_DIR/dist/ins
 ssh_to "$ip" 'cat > /opt/samohosting_installer/install-local.py' < "$ROOT_DIR/dist/install-engine.py"
 ssh_to "$ip" 'cat > /var/lib/samohosting_installer/catalog.json' < "$ROOT_DIR/dist/catalog.json"
 
-printf '%s\n' "$POOL" | ssh_to "$ip" 'cat > /etc/samohosting_installer/ip.pool'
-printf '%s\n' "200" | ssh_to "$ip" 'cat > /etc/samohosting_installer/ip.base'
-
 PROXY_URL="${PROXY_URL:-}"
 if [[ -z "$PROXY_URL" ]]; then
   PROXY_URL="$(ssh -i "$SSH_KEY" "${SSH_OPTS[@]}" "root@${LAB_IP}" \
@@ -143,11 +139,10 @@ fi
 ssh_to "$ip" 'chmod 755 /opt/samohosting_installer/install.py /opt/samohosting_installer/install-local.py
 chmod 644 /var/lib/samohosting_installer/catalog.json
 python3 -m py_compile /opt/samohosting_installer/install.py
-printf "ct=%s tui=%s proxy=%s pool=%s\n" \
+printf "ct=%s tui=%s proxy=%s\n" \
   "$(pct list 2>/dev/null | tail -n +2 | wc -l)" \
   "$(systemctl is-active selfhost-wizard-tui.service 2>/dev/null || true)" \
-  "$(cat /etc/samohosting_installer/proxy.url 2>/dev/null || echo нет)" \
-  "$(cat /etc/samohosting_installer/ip.pool)"'
+  "$(cat /etc/samohosting_installer/proxy.url 2>/dev/null || echo нет)"'
 
 mkdir -p "$OUT_DIR"
 (
@@ -156,7 +151,7 @@ mkdir -p "$OUT_DIR"
     grep -v "^${WID}"$'\t' "$OUT_DIR/fleet-workers.tsv" > "$OUT_DIR/fleet-workers.tsv.tmp" || true
     mv "$OUT_DIR/fleet-workers.tsv.tmp" "$OUT_DIR/fleet-workers.tsv"
   fi
-  printf '%s\t%s\t%s\t%s\n' "$WID" "$ip" "$MAC" "$POOL" >> "$OUT_DIR/fleet-workers.tsv"
+  printf '%s\t%s\t%s\t%s\n' "$WID" "$ip" "$MAC" "dhcp" >> "$OUT_DIR/fleet-workers.tsv"
 ) 9> "$OUT_DIR/fleet-workers.tsv.lock"
-printf '%s\t%s\t%s\t%s\n' "$WID" "$ip" "$MAC" "$POOL"
-echo "[worker $WID] готов: $ip (pool $POOL)"
+printf '%s\t%s\t%s\t%s\n' "$WID" "$ip" "$MAC" "dhcp"
+echo "[worker $WID] готов: $ip"

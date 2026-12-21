@@ -151,18 +151,12 @@ for app in apps:
     c = containers.get(app) or {}
     st = entries.get(app) or {}
     ctid, vmid = c.get("ctid") or st.get("ctid"), c.get("vmid") or st.get("vmid")
-    ip = c.get("ip") or st.get("ip")
     if ctid:
         subprocess.run(["pct", "stop", str(ctid)], capture_output=True, timeout=120)
         subprocess.run(["pct", "destroy", str(ctid), "--force", "1",
                         "--destroy-unreferenced-disks", "1"],
                        capture_output=True, timeout=120)
         removed.append(f"CT {ctid}")
-    if ip:
-        # Убираем залипшую ARP-запись, иначе ip_is_free внутри воркера
-        # посчитает освобождённый статический адрес занятым (STALE lladdr).
-        subprocess.run(["ip", "neigh", "del", ip, "dev", "vmbr0"],
-                       capture_output=True, timeout=15)
     if vmid:
         subprocess.run(["qm", "stop", str(vmid)], capture_output=True, timeout=120)
         subprocess.run(["qm", "destroy", str(vmid), "--destroy-unreferenced-disks", "1"],

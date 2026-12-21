@@ -42,7 +42,6 @@ def main() -> int:
     if not url.startswith(("http://", "https://")):
         print(f"build.toml: некорректный catalog.presets_url: {url!r}", file=sys.stderr)
         return 1
-    ip_base = (config.get("stack") or {}).get("ip_base", "").strip()
     domain = (config.get("identity") or {}).get("domain", "").strip() or "home.arpa"
 
     wizard = config.get("wizard") or {}
@@ -123,13 +122,8 @@ def main() -> int:
     rendered = (template.replace("@PRESETS_URL@", url)
                 .replace("@WIZARD_TUI_URL@", tui_url)
                 .replace("@ENGINE_URL@", engine_url)
-                .replace("@CATALOG_URL@", catalog_url))
-    if "@IP_BASE@" in rendered:
-        if not ip_base:
-            print("build.toml: пустой [stack].ip_base", file=sys.stderr)
-            return 1
-        rendered = rendered.replace("@IP_BASE@", ip_base)
-    rendered = rendered.replace("@DOMAIN@", domain)
+                .replace("@CATALOG_URL@", catalog_url)
+                .replace("@DOMAIN@", domain))
     out.write_text(rendered)
     out.chmod(0o755)
     print(f"hook: {out} (presets: {url}; tui: {tui_url}; engine: {engine_url})")

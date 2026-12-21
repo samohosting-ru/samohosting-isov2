@@ -144,22 +144,19 @@ def main() -> int:
     # Ресурс Silverbullet из overrides.toml (2 GB upstream -> 4 GB).
     assert apps["silverbullet"]["resources"]["disk_gb"] == 4
 
-    # Явный ip.pool может задавать свободные адреса вне штатного .200-.250.
-    with tempfile.TemporaryDirectory(prefix="ip-pool-test-") as tmp:
-        saved_pool = engine.IP_POOL_FILE
-        try:
-            pool_path = Path(tmp) / "ip.pool"
-            engine.IP_POOL_FILE = str(pool_path)
-            with Env(SELFHOST_IP_POOL=None):
-                assert engine.ip_pool_candidates(200)[0] == 200
-                assert engine.ip_pool_candidates(200)[-1] == 250
-                pool_path.write_text("83,87,95,124,134,156,164,174,185\n")
-                assert engine.ip_pool_candidates(200) == [
-                    83, 87, 95, 124, 134, 156, 164, 174, 185]
-                pool_path.write_text("10-12,174,255,1\n")
-                assert engine.ip_pool_candidates(200) == [10, 11, 12, 174]
-        finally:
-            engine.IP_POOL_FILE = saved_pool
+    # IP контейнеров выдаёт DHCP сети: upstream-скрипты получают var_net=dhcp,
+    # унаследованные статические var_gateway/var_ns не передаются.
+    with Env(var_net="192.168.1.201/24", var_gateway="192.168.1.1",
+             var_ns="192.168.1.1"):
+        env = engine.helper_env()
+        assert env["var_net"] == "dhcp"
+        assert "var_gateway" not in env and "var_ns" not in env
+    assert engine.parse_ipv4_output("192.168.1.77 10.0.0.5\n") == "192.168.1.77"
+    assert engine.parse_ipv4_output("127.0.0.1 fe80::1\n") is None
+    assert engine.parse_ipv4_output("") is None
+    assert engine.dhcp_failure("No IP assigned to CT 201 after 60 attempts")
+    assert engine.dhcp_failure("No DHCP server answers on its bridge")
+    assert not engine.dhcp_failure("curl: (35) TLS connect error")
 
     # Повтор установки CT при сетевых/TLS-обрывах скачивания.
     assert engine.transient_failure("curl: (35) TLS connect error: unexpected eof")

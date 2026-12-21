@@ -183,7 +183,6 @@ mode            = "dhcp"            # dhcp | static
 # cidr = "192.168.1.10/24"; gateway = "192.168.1.1"; dns = ["192.168.1.1"]
 
 [stack]
-ip_base         = "192.168.1.200"   # first address of the workload pool
 dashboard       = "homepage"        # homepage | homarr | none
 preset          = "starter-lab"     # recommended preset shown first
 
@@ -316,7 +315,7 @@ The wizard never silently downsizes an app to make it fit, and never hides a `ti
 **Pipeline per plan:** validate → fit-check → allocate → order → execute in dependency waves → health-check → render dashboard → summarize.
 
 - **Fit gate.** The engine re-reads host facts and recomputes the verdict. A plan that no longer passes is rejected before any guest is created; a `tight` plan requires the acknowledgement token issued at review, and a re-acknowledgement if the numbers moved.
-- **IPAM.** Workload addresses come from a reserved pool (`ip_base`, default `.200`–`.250`) so links are stable without port juggling and two apps can both want port 80. DHCP reservations are created where the router API allows it; otherwise static config inside the guest. Pool exhaustion fails the plan at review time, not mid-run.
+- **IPAM.** Workload addresses are handed out by the network's DHCP server when the guest is created (`ip=dhcp`); the engine reads the actual IPv4 address from the guest and uses it for links, credentials, health checks and the dashboard. Stable links after reboot are ensured by DHCP reservations on the router (by container MAC). If no DHCP address is obtained, the failed CT is removed and the error names DHCP as the cause.
 - **Creation.** `pct create` for unprivileged containers, `qm` for VM-based scripts, then the pinned upstream installer executed non-interactively with pre-seeded answers (hostname, timezone, admin user, storage target). No interactive TTY; upstream scripts that cannot run unattended are listed as "manual install" and are not deployable from the wizard.
 - **Ordering.** Waves are derived from `after` / `requires`; independent apps in a wave run with bounded parallelism (default 2) to avoid saturating disk and network on small hosts.
 - **Journal.** Append-only JSONL at `/var/lib/samohosting_installer/journal.jsonl` plus a state file. Every step is idempotent and keyed by app ID; `selfhost repair` re-runs only what is not `healthy`.

@@ -232,8 +232,6 @@ socket.on("apiKeyList", (list) => { knownKeys = Array.isArray(list) ? list : [];
 """
 
 KUMA_API_KEY_FILE = STATE_DIR / "kuma-api-key"
-IP_BASE_FILE = "/etc/samohosting_installer/ip.base"
-IP_POOL_FILE = "/etc/samohosting_installer/ip.pool"
 DOMAIN_FILE = "/etc/samohosting_installer/domain"
 CREDENTIALS_HOST_DIR = Path("/mnt/credentials")
 CREDENTIALS_PUBLIC_TXT = CREDENTIALS_HOST_DIR / "credentials.txt"
@@ -425,22 +423,45 @@ def pct_exec(ctid: int, *cmd: str, timeout: int = 15) -> str:
         return ""
 
 
+def parse_ipv4_output(text: str) -> str | None:
+    """Первый IPv4-адрес из вывода hostname -I / ip -o addr."""
+    for token in (text or "").split():
+        candidate = token.split("/", 1)[0]
+        if (re.fullmatch(r"(?:\d{1,3}\.){3}\d{1,3}", candidate)
+                and not candidate.startswith("127.")):
+            return candidate
+    return None
+
+
 def container_ip(ctid: int) -> str | None:
-    out = pct_exec(ctid, "hostname", "-I")
-    for addr in out.split():
-        if addr and not addr.startswith("127.") and ":" not in addr:
-            return addr
-    # Alpine/busybox hostname может не поддерживать -I: читаем адрес через ip.
+    """Текущий IPv4 контейнера на eth0, выданный DHCP-сервером сети."""
+    # Сначала именно eth0: в CT с Docker hostname -I может вернуть и docker0.
     out = pct_exec(
         ctid, "sh", "-c",
         "ip -4 -o addr show eth0 2>/dev/null | "
         "awk '{print $4}' | cut -d/ -f1",
         timeout=10,
     )
-    for addr in out.split():
-        if addr and not addr.startswith("127.") and ":" not in addr:
-            return addr
-    return None
+    ip = parse_ipv4_output(out)
+    if ip:
+        return ip
+    # busybox-вариант, если ip в контейнере недоступен.
+    out = pct_exec(ctid, "hostname", "-I")
+    return parse_ipv4_output(out)
+
+
+def wait_container_ip(ctid: int, timeout: int = 25) -> str | None:
+    """Ждёт выдачи IPv4 контейнеру по DHCP и возвращает адрес."""
+    deadline = time.time() + max(1, timeout)
+    while True:
+        ip = container_ip(ctid)
+        if ip:
+            return ip
+        if CANCEL.is_set():
+            raise InstallCancelled()
+        if time.time() >= deadline:
+            return None
+        time.sleep(1)
 
 
 def qm_status(vmid: int) -> str | None:
@@ -478,14 +499,12 @@ def cleanup_orphan_ct_lvs(ctid: int) -> None:
         pass
 
 
-def cleanup_failed_ct(ctid: int, ip: str | None = None) -> tuple[bool, str]:
+def cleanup_failed_ct(ctid: int) -> tuple[bool, str]:
     """Удаляет CT, созданный в рамках неудачной установки."""
     try:
         status = pct_status(ctid)
         if status is None:
             cleanup_orphan_ct_lvs(ctid)
-            if ip:
-                clear_neighbor(ip)
             return True, ""
         if status == "running":
             subprocess.run(["pct", "stop", str(ctid)],
@@ -497,8 +516,6 @@ def cleanup_failed_ct(ctid: int, ip: str | None = None) -> tuple[bool, str]:
         )
         cleanup_orphan_ct_lvs(ctid)
         if pct_status(ctid) is None:
-            if ip:
-                clear_neighbor(ip)
             return True, f"созданный CT {ctid} удалён после сбоя"
         detail = clean_error((result.stderr or result.stdout)[-200:])
         return False, f"не удалось удалить CT {ctid}: {detail}"
@@ -1001,324 +1018,43 @@ def configure_qbittorrent(ctid: int) -> tuple[bool, str]:
     return True, "загрузки → /mnt/smb_share"
 
 
-def network_params(ctid: int) -> dict | None:
-    """Шлюз, префикс и подсеть из net0 контейнера и адресов хоста."""
-    config = subprocess.run(["pct", "config", str(ctid)],
-                            capture_output=True, text=True).stdout
-    net = re.search(r"^net0: (.*)$", config, re.M)
-    if not net:
-        return None
-    bridge_match = re.search(r"bridge=([^,]+)", net.group(1))
-    bridge = bridge_match.group(1) if bridge_match else "vmbr0"
-    route = subprocess.run(["ip", "-4", "route", "show", "default"],
-                           capture_output=True, text=True).stdout
-    gw_match = re.search(r"via (\d+\.\d+\.\d+\.\d+)", route)
-    addr = subprocess.run(["ip", "-4", "-o", "addr", "show", bridge],
-                          capture_output=True, text=True).stdout
-    addr_match = re.search(r"inet (\d+\.\d+\.\d+\.\d+)/(\d+)", addr)
-    if not addr_match:
-        return None
-    host_ip = addr_match.group(1)
-    return {
-        "gateway": gw_match.group(1) if gw_match else None,
-        "prefix": int(addr_match.group(2)),
-        "network": host_ip.rsplit(".", 1)[0],
-        "host_last": int(host_ip.split(".")[-1]),
-    }
-
-
-def host_network_params(bridge: str = "vmbr0") -> dict | None:
-    """Сеть/шлюз/префикс/DNS хоста — для статического IP ещё до создания CT."""
-    route = subprocess.run(["ip", "-4", "route", "show", "default"],
-                           capture_output=True, text=True).stdout
-    gw_match = re.search(r"via (\d+\.\d+\.\d+\.\d+)", route)
-    dev_match = re.search(r"\bdev (\S+)", route)
-    if dev_match:
-        bridge = dev_match.group(1)
-    addr = subprocess.run(["ip", "-4", "-o", "addr", "show", bridge],
-                          capture_output=True, text=True).stdout
-    addr_match = re.search(r"inet (\d+\.\d+\.\d+\.\d+)/(\d+)", addr)
-    if not addr_match:
-        return None
-    host_ip = addr_match.group(1)
-    gateway = gw_match.group(1) if gw_match else None
-    dns = gateway
-    try:
-        for line in Path("/etc/resolv.conf").read_text(encoding="utf-8").splitlines():
-            match = re.match(r"\s*nameserver\s+(\d+\.\d+\.\d+\.\d+)\s*$", line)
-            if match:
-                dns = match.group(1)
-                break
-    except OSError:
-        pass
-    return {
-        "gateway": gateway,
-        "prefix": int(addr_match.group(2)),
-        "network": host_ip.rsplit(".", 1)[0],
-        "host_last": int(host_ip.split(".")[-1]),
-        "dns": dns,
-    }
-
-
-def clear_neighbor(ip: str) -> None:
-    """Убирает ARP-запись освобождённого CT, чтобы она не блокировала пул."""
-    try:
-        out = subprocess.run(["ip", "neigh", "show", ip],
-                             capture_output=True, text=True).stdout
-        dev_match = re.search(r"\bdev (\S+)", out)
-        dev = dev_match.group(1) if dev_match else "vmbr0"
-        subprocess.run(["ip", "neigh", "del", ip, "dev", dev],
-                       capture_output=True, timeout=10)
-    except Exception:
-        pass
-
-
-def reserve_static_ip(ctid: int, containers: dict,
-                      reserved_ips: set[str]) -> dict:
-    """Выбирает свободный IP из пула до создания CT (var_net/var_gateway)."""
-    params = host_network_params()
-    if not params or not params.get("gateway"):
-        raise RuntimeError("не удалось определить сеть/шлюз для статического IP")
-    used = set(reserved_ips)
-    for info in containers.values():
-        if isinstance(info, dict) and info.get("ip"):
-            used.add(info["ip"])
-    base = pool_base_last()
-    candidates = ip_pool_candidates(base)
-    preferred = ctid if ctid in candidates else candidates[0]
-    order = [preferred] + [x for x in candidates if x != preferred]
-    for last in order:
-        if not 1 <= last <= 254 or last == params["host_last"]:
-            continue
-        ip = f"{params['network']}.{last}"
-        if ip == params.get("gateway"):
-            continue
-        if ip in used or not ip_is_free(ip):
-            continue
-        reserved_ips.add(ip)
-        return {
-            "ip": ip,
-            "prefix": params["prefix"],
-            "gateway": params["gateway"],
-            "dns": params.get("dns") or params["gateway"],
-        }
-    raise RuntimeError("нет свободных адресов в пуле")
-
-
-def add_net_env(env: dict, net_alloc: dict | None) -> None:
-    if not net_alloc:
-        return
-    env["var_net"] = f"{net_alloc['ip']}/{net_alloc['prefix']}"
-    env["var_gateway"] = net_alloc["gateway"]
-    if net_alloc.get("dns"):
-        env["var_ns"] = net_alloc["dns"]
-
-
-def pool_base_last() -> int:
-    raw = ""
-    try:
-        raw = Path(IP_BASE_FILE).read_text().strip()
-    except OSError:
-        raw = os.environ.get("SELFHOST_IP_BASE", "").strip()
-    match = re.search(r"(?:^|\.)(\d+)$", raw)
-    return int(match.group(1)) if match else 200
-
-
-def ip_pool_candidates(base: int) -> list[int]:
-    """Последние октеты пула из ip.pool: диапазоны и отдельные адреса.
-
-    Формат: ``231-236``, ``245-247,224``, ``231-236,224,226``. Явный
-    ``/etc/samohosting_installer/ip.pool`` (или ``SELFHOST_IP_POOL``) может
-    задавать любые допустимые адреса хоста 2..254 — это нужно, если штатный
-    диапазон .200–.250 в сети уже занят. Если файла нет — исторический
-    диапазон base..base+50 (не выше .250).
-    """
-    start = max(200, base)
-    end = max(start, min(250, base + 50))
-    try:
-        raw = Path(IP_POOL_FILE).read_text().strip()
-    except OSError:
-        raw = os.environ.get("SELFHOST_IP_POOL", "").strip()
-    out: list[int] = []
-    for token in re.split(r"[,;\s]+", raw):
-        if not token:
-            continue
-        match = re.fullmatch(r"(\d{1,3})\s*-\s*(\d{1,3})", token)
-        if match:
-            a = max(2, min(254, int(match.group(1))))
-            b = max(a, min(254, int(match.group(2))))
-            for value in range(a, b + 1):
-                if value not in out:
-                    out.append(value)
-        elif token.isdigit():
-            value = int(token)
-            if 2 <= value <= 254 and value not in out:
-                out.append(value)
-    return out or list(range(start, end + 1))
-
-
-def ip_pool_bounds(base: int) -> tuple[int, int]:
-    candidates = ip_pool_candidates(base)
-    return candidates[0], candidates[-1]
-
-
-def net_debug(ctid: int, text: str) -> None:
+def log_network(app: str, ctid: int, ip: str | None) -> None:
+    """Пишет в network.log адрес, фактически выданный CT по DHCP."""
     try:
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         with (LOG_DIR / "network.log").open("a", encoding="utf-8") as log:
-            log.write(f"{now()} CT{ctid} {text}\n")
+            if ip:
+                log.write(f"{now()} {app} CT{ctid} dhcp: {ip}\n")
+            else:
+                log.write(f"{now()} {app} CT{ctid} dhcp: адрес не получен\n")
     except OSError:
         pass
 
 
-def arp_mac(ip: str) -> str | None:
-    out = subprocess.run(["ip", "neigh", "show", ip],
-                         capture_output=True, text=True).stdout
-    match = re.search(r"lladdr ([0-9a-f:]+)", out)
-    return match.group(1).lower() if match else None
+DHCP_ERROR_MARKERS = (
+    "no ip assigned to ct",
+    "no ipv4 address assigned to ct",
+    "no dhcp server answers",
+)
+DHCP_MISSING_MESSAGE = ("не удалось получить IP по DHCP: проверьте "
+                        "DHCP-сервер и свободные адреса в сети")
 
 
-def ip_is_free(ip: str) -> bool:
-    # ping ловит активные устройства, ARP — тех, кто не отвечает (телефоны, ТВ).
-    result = subprocess.run(["ping", "-c", "1", "-W", "1", ip],
-                            capture_output=True)
-    return result.returncode != 0 and arp_mac(ip) is None
+def dhcp_failure(text: str) -> bool:
+    """Ошибка установки из-за отсутствия DHCP-адреса у контейнера."""
+    low = (text or "").lower()
+    return any(marker in low for marker in DHCP_ERROR_MARKERS)
 
 
-def enforce_static_address(ctid: int, ip: str, prefix: int,
-                           gateway: str) -> bool:
-    """Оставляет на eth0 только нужный адрес и шлюз (гасит DHCP)."""
-    wanted = f"{ip}/{prefix}"
-    pct_exec(ctid, "pkill", "-x", "dhclient", timeout=10)
-    addrs = pct_exec(
-        ctid, "sh", "-c",
-        "ip -4 -o addr show eth0 | awk '{print $4}'", timeout=10,
-    ).split()
-    for addr in addrs:
-        if addr != wanted:
-            pct_exec(ctid, "ip", "addr", "del", addr, "dev", "eth0", timeout=10)
-    pct_exec(ctid, "ip", "addr", "replace", wanted, "dev", "eth0", timeout=10)
-    pct_exec(ctid, "ip", "route", "replace", "default", "via", gateway,
-             timeout=10)
-    for _ in range(20):
-        seen = pct_exec(
-            ctid, "sh", "-c",
-            "ip -4 -o addr show eth0 | awk '{print $4}'", timeout=8,
-        ).strip()
-        if seen == wanted:
-            return True
-        time.sleep(1)
-    return False
-
-
-def assign_static_ip(ctid: int, containers: dict) -> tuple[bool, str]:
-    """Переводит контейнер с DHCP на статический адрес из пула .200–.250."""
-    config = subprocess.run(["pct", "config", str(ctid)],
-                            capture_output=True, text=True).stdout
-    net = re.search(r"^net0: (.*)$", config, re.M)
-    if not net:
-        return False, "нет net0"
-    net0 = net.group(1)
-    static = re.search(r"ip=(\d+\.\d+\.\d+\.\d+)/(\d+)", net0)
-    if static:
-        # Уже статический — проверяем, что адрес всё ещё наш (по MAC), иначе
-        # подберём другой: роутер мог отдать его другому устройству.
-        own_mac = re.search(r"hwaddr=([0-9A-Fa-f:]+)", net0)
-        mac = own_mac.group(1).lower() if own_mac else None
-        seen = arp_mac(static.group(1))
-        if seen is None or seen == mac:
-            params = network_params(ctid)
-            if params and params["gateway"] and enforce_static_address(
-                    ctid, static.group(1), params["prefix"], params["gateway"]):
-                return True, static.group(1)
-
-    params = network_params(ctid)
-    if not params or not params["gateway"]:
-        return False, "не удалось определить шлюз/подсеть"
-
-    used = {(info or {}).get("ip") for info in containers.values()}
-    base = pool_base_last()
-    candidates = ip_pool_candidates(base)
-    preferred = ctid if ctid in candidates else candidates[0]
-    order = [preferred] + [x for x in candidates if x != preferred]
-    for last in order:
-        if not 1 <= last <= 254 or last == params["host_last"]:
-            continue
-        ip = f"{params['network']}.{last}"
-        if ip == params.get("gateway"):
-            continue
-        if ip in used or not ip_is_free(ip):
-            continue
-
-        pct_exec(ctid, "cp", "/etc/network/interfaces",
-                 "/etc/network/interfaces.selfhost-dhcp.bak", timeout=10)
-        interfaces = (
-            "auto lo\n"
-            "iface lo inet loopback\n\n"
-            "auto eth0\n"
-            "iface eth0 inet static\n"
-            f"    address {ip}/{params['prefix']}\n"
-            f"    gateway {params['gateway']}\n"
-        )
-        write = subprocess.run(
-            ["pct", "exec", str(ctid), "--", "sh", "-c",
-             "cat > /etc/network/interfaces"],
-            input=interfaces, text=True, capture_output=True,
-        )
-        net_debug(ctid, f"выбран {ip}, write_rc={write.returncode}")
-
-        new_net0 = re.sub(r"ip=[^,]*", f"ip={ip}/{params['prefix']}", net0)
-        if "gw=" in new_net0:
-            new_net0 = re.sub(r"gw=[^,]*", f"gw={params['gateway']}", new_net0)
-        else:
-            new_net0 += f",gw={params['gateway']}"
-        apply = subprocess.run(
-            ["pct", "set", str(ctid), "-net0", new_net0],
-            capture_output=True, text=True,
-        )
-        if apply.returncode != 0:
-            net_debug(ctid, f"net0 rc={apply.returncode}: "
-                            f"{(apply.stderr or apply.stdout).strip()[-120:]}")
-            return False, (apply.stderr or apply.stdout).strip()[-160:]
-
-        # Переключаем «на живом»: pct set добавляет статический адрес,
-        # затем гасим DHCP-клиент и убираем старый адрес. Перезагрузка не нужна
-        # (pct stop/reboot в LXC не гарантируют перезапуск сети).
-        if enforce_static_address(ctid, ip, params["prefix"],
-                                  params["gateway"]):
-            pct_exec(ctid, "rm", "-f",
-                     "/etc/network/interfaces.selfhost-dhcp.bak", timeout=10)
-            net_debug(ctid, f"ok {ip} (живое переключение)")
-            return True, ip
-        seen = pct_exec(
-            ctid, "sh", "-c",
-            "ip -4 -o addr show eth0 | awk '{print $4}'", timeout=8,
-        ).strip()
-        net_debug(ctid, f"не применилось: хотим {ip}, видим {seen!r}")
-        # Не получилось — возвращаем DHCP, чтобы не оставить без сети.
-        pct_exec(ctid, "sh", "-c",
-                 "[ -f /etc/network/interfaces.selfhost-dhcp.bak ] && "
-                 "mv /etc/network/interfaces.selfhost-dhcp.bak "
-                 "/etc/network/interfaces", timeout=10)
-        revert = re.sub(r"ip=\d+\.\d+\.\d+\.\d+/\d+", "ip=dhcp", new_net0)
-        revert = re.sub(r",gw=[^,]*", "", revert)
-        subprocess.run(["pct", "set", str(ctid), "-net0", revert],
-                       capture_output=True)
-        subprocess.run(["timeout", "120", "pct", "stop", str(ctid)],
-                       capture_output=True)
-        subprocess.run(["pct", "start", str(ctid)], capture_output=True)
-        return False, "статический адрес не применился"
-    return False, "нет свободных адресов в пуле"
-
-
-def log_network(app: str, ctid: int, ok: bool, info: str) -> None:
+def describe_dhcp_failure(app: str, message: str) -> str:
+    """Заменяет технический хвост лога на понятную ошибку DHCP, если причина в нём."""
     try:
-        LOG_DIR.mkdir(parents=True, exist_ok=True)
-        with (LOG_DIR / "network.log").open("a", encoding="utf-8") as log:
-            status = "static" if ok else "dhcp"
-            log.write(f"{now()} {app} CT{ctid} {status}: {info}\n")
+        tail = (LOG_DIR / f"{app}.log").read_text(errors="replace")[-12000:]
     except OSError:
-        pass
+        tail = ""
+    if dhcp_failure(tail + "\n" + message):
+        return DHCP_MISSING_MESSAGE
+    return message
 
 
 def log_engine_note(name: str, message: str) -> None:
@@ -1331,7 +1067,7 @@ def log_engine_note(name: str, message: str) -> None:
 
 
 def configure_alpine_nextcloud(ctid: int, ip: str) -> tuple[bool, str]:
-    """Прописывает финальный статический IP в trusted_domains Nextcloud."""
+    """Прописывает текущий IP из DHCP в trusted_domains Nextcloud."""
     if not re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", ip or ""):
         return False, f"Nextcloud: некорректный IP {ip!r}"
     script = f"""set -e
@@ -1641,10 +1377,14 @@ def helper_env() -> dict:
     path = env.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
     env["PATH"] = f"{HELPER_BIN_DIR}:{path}"
     env["CURL_HOME"] = str(CURL_HOME_DIR)
-    env["CURL_HOME"] = str(CURL_HOME_DIR)
     # Штатный ответ community-scripts/core на запрос запуска внешнего
     # установщика (Pi-hole, npm и т.п.): иначе helper ждёт ввод в stdin.
     env["var_external_installer"] = "yes"
+    # Адреса контейнеров выдаёт DHCP-сервер сети при создании CT: всегда
+    # создаём LXC с ip=dhcp, без статики и шлюза от движка.
+    env["var_net"] = "dhcp"
+    env.pop("var_gateway", None)
+    env.pop("var_ns", None)
     return env
 
 
@@ -1964,8 +1704,7 @@ def cleanup_proxy_in_container(ctid: int) -> None:
 
 
 def run_base_container_once(app: str, ctid: int, res: dict, ref: str,
-                            log_path: Path,
-                            net_alloc: dict | None = None) -> tuple[bool, str]:
+                            log_path: Path) -> tuple[bool, str]:
     script = f"{RAW_BASE}/{ref}/ct/docker.sh"
     env = helper_env()
     env.update({
@@ -1986,7 +1725,6 @@ def run_base_container_once(app: str, ctid: int, res: dict, ref: str,
         "COMMUNITY_SCRIPTS_CORE_URL": CORE_URL,
         "TERM": "xterm",
     })
-    add_net_env(env, net_alloc)
     proxy_env(env)
     stop = threading.Event()
     proxy = PROXY_ENV_URL or start_proxy_bridge()
@@ -2039,6 +1777,8 @@ def run_base_container_once(app: str, ctid: int, res: dict, ref: str,
             if container_ip(ctid):
                 break
             time.sleep(2)
+        if not container_ip(ctid):
+            return False, "базовый контейнер не получил IP по DHCP"
         # Прокси-настройки Docker (daemon.json) уже записаны injector'ом до
         # установки Docker; addon сам настроит/перезапустит Docker при
         # необходимости. Лишние restart'ы здесь дают systemd start-limit-hit.
@@ -2069,12 +1809,10 @@ def transient_failure(text: str) -> bool:
 
 
 def run_base_container(app: str, ctid: int, res: dict, ref: str,
-                       log_path: Path,
-                       net_alloc: dict | None = None) -> tuple[bool, str]:
+                       log_path: Path) -> tuple[bool, str]:
     """Создаёт базовый LXC для addon/Samba с повтором сетевых сбоев."""
     for attempt in range(1, INSTALL_RETRY_ATTEMPTS + 1):
-        ok, message = run_base_container_once(app, ctid, res, ref, log_path,
-                                              net_alloc=net_alloc)
+        ok, message = run_base_container_once(app, ctid, res, ref, log_path)
         if ok or attempt >= INSTALL_RETRY_ATTEMPTS or CANCEL.is_set():
             return ok, message
         try:
@@ -2088,8 +1826,7 @@ def run_base_container(app: str, ctid: int, res: dict, ref: str,
             f"сетевая ошибка базового контейнера (попытка {attempt}/"
             f"{INSTALL_RETRY_ATTEMPTS}), повтор через "
             f"{INSTALL_RETRY_DELAY} с: {message[:200]}")
-        cleaned, clean_msg = cleanup_failed_ct(
-            ctid, (net_alloc or {}).get("ip"))
+        cleaned, clean_msg = cleanup_failed_ct(ctid)
         if not cleaned:
             return False, message + "; " + clean_msg
         time.sleep(INSTALL_RETRY_DELAY)
@@ -2561,18 +2298,40 @@ WantedBy=multi-user.target
 
 SMB_MOUNT_UP_SCRIPT = r"""#!/bin/bash
 # Монтирует SMB-шару из Samba-CT в /mnt/smb_share на хосте и держит её живой.
-# При недоступности Samba-CT контейнеры продолжают работать: точка остаётся
-# пустым каталогом, а сервис повторяет попытку в фоне.
+# IP Samba-CT берётся из самого контейнера (выдан DHCP при создании) и
+# перепроверяется при каждом цикле: после смены адреса монт пересоздаётся.
 set -u
 TARGET=/mnt/smb_share
-SOURCE="__SOURCE__"
+CTID="__CTID__"
+SOURCE=""
 CREDS=/etc/samohosting_installer/smb-share.credentials
 LOG=/var/log/selfhost-smb-mount.log
 OPTS="credentials=$CREDS,vers=3.0,uid=0,gid=0,file_mode=0777,dir_mode=0777,soft,iocharset=utf8"
 mkdir -p "$TARGET"
 log() { echo "$(date -Is) $*" >>"$LOG"; }
+
+resolve_source() {
+  local ip mac
+  ip="$(pct exec "$CTID" -- sh -c "ip -4 -o addr show dev eth0 2>/dev/null | awk '{print \$4}' | cut -d/ -f1 | head -n1" 2>/dev/null | tr -d '[:space:]')"
+  if [ -z "$ip" ]; then
+    mac="$(pct config "$CTID" 2>/dev/null | sed -n 's/^net0:.*hwaddr=\([0-9A-Fa-f:]*\).*/\1/p' | tr 'A-F' 'a-f')"
+    if [ -n "$mac" ]; then
+      ip="$(ip neigh show 2>/dev/null | awk -v m="$mac" 'tolower($5) == m {print $1; exit}')"
+    fi
+  fi
+  [ -n "$ip" ] || return 1
+  SOURCE="//$ip/smb_share"
+  return 0
+}
+
 state=""
 while :; do
+  if ! resolve_source; then
+    [ "$state" = down ] || log "Samba-CT $CTID недоступен или не получил IP по DHCP"
+    state=down
+    sleep 5
+    continue
+  fi
   fstype="$(findmnt -n -o FSTYPE --mountpoint "$TARGET" 2>/dev/null || true)"
   if [ "$fstype" = "cifs" ]; then
     if timeout 5 ls "$TARGET" >/dev/null 2>&1; then
@@ -2700,10 +2459,17 @@ def ensure_samba_service(ctid: int) -> tuple[bool, str]:
     return True, "сервис selfhost-samba-stack активен"
 
 
-def ensure_host_smb_mount(samba_ip: str, password: str) -> tuple[bool, str]:
-    """Настраивает CIFS-монт SMB-шары на хосте в /mnt/smb_share + retry-сервис."""
-    if not re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", samba_ip or ""):
-        return False, f"некорректный IP Samba-CT: {samba_ip!r}"
+def ensure_host_smb_mount(samba_ctid: int, password: str,
+                          samba_ip: str = "") -> tuple[bool, str]:
+    """CIFS-монт SMB-шары на хосте в /mnt/smb_share + retry-сервис.
+
+    IP Samba-CT не вшивается в сервис: скрипт берёт актуальный адрес из CT
+    (DHCP) перед каждым монтированием, поэтому смена аренды не ломает шару.
+    """
+    try:
+        samba_ctid = int(samba_ctid)
+    except (TypeError, ValueError):
+        return False, f"некорректный CTID Samba-CT: {samba_ctid!r}"
     if not (shutil.which("mount.cifs") or os.path.exists("/usr/sbin/mount.cifs")):
         try:
             subprocess.run(["apt-get", "update", "-qq"], capture_output=True,
@@ -2717,9 +2483,11 @@ def ensure_host_smb_mount(samba_ip: str, password: str) -> tuple[bool, str]:
     try:
         write_host_file(SMB_HOST_CREDS,
                         f"username=samohosting\npassword={password}\n", 0o600)
-        source = f"//{samba_ip}/smb_share"
-        write_host_file(SMB_MOUNT_SCRIPT,
-                        SMB_MOUNT_UP_SCRIPT.replace("__SOURCE__", source), 0o755)
+        source = (f"//{samba_ip}/smb_share" if samba_ip
+                  else f"//samba-ct-{samba_ctid}/smb_share")
+        write_host_file(
+            SMB_MOUNT_SCRIPT,
+            SMB_MOUNT_UP_SCRIPT.replace("__CTID__", str(samba_ctid)), 0o755)
         write_host_file(SMB_MOUNT_UNIT, SMB_MOUNT_UNIT_TMPL, 0o644)
         subprocess.run(["systemctl", "daemon-reload"], capture_output=True,
                        timeout=60)
@@ -2863,16 +2631,14 @@ def start_samba_stack(ctid: int) -> tuple[bool, str]:
 
 
 def install_samba(ctid: int, containers: dict, catalog: dict, ref: str,
-                  progress_cb=None, net_alloc: dict | None = None
-                  ) -> tuple[bool, str]:
+                  progress_cb=None) -> tuple[bool, str]:
     """SMB Share = отдельный Docker-LXC с Dockge и единственным стеком samba."""
     log_path = LOG_DIR / "samba.log"
     if pct_status(ctid) is None:
         res = app_resources(catalog, "samba")
         if progress_cb:
             progress_cb(5, "создание Docker-контейнера")
-        ok, message = run_base_container("samba", ctid, res, ref, log_path,
-                                         net_alloc=net_alloc)
+        ok, message = run_base_container("samba", ctid, res, ref, log_path)
         if ok:
             if progress_cb:
                 progress_cb(25, "установка Dockge")
@@ -2913,9 +2679,6 @@ def install_samba(ctid: int, containers: dict, catalog: dict, ref: str,
     if not ok:
         return False, "SMB: " + message
 
-    with DATA_LOCK:
-        containers["samba"] = resolve_entry("samba", ctid)
-        save_json(CONTAINERS_FILE, containers)
     if progress_cb:
         progress_cb(97, "проверка SMB")
     return True, message
@@ -3093,7 +2856,7 @@ def ensure_dockge_stacks(ctid: int, host_ip: str | None = None) -> tuple[bool, s
 
 
 def run_install(app_id: str, ctid: int, res: dict, ref: str, log_path: Path,
-                progress_cb=None, net_alloc: dict | None = None) -> tuple[bool, str]:
+                progress_cb=None) -> tuple[bool, str]:
     script = f"{RAW_BASE}/{ref}/ct/{app_id}.sh"
     env = helper_env()
     env.update({
@@ -3114,7 +2877,6 @@ def run_install(app_id: str, ctid: int, res: dict, ref: str, log_path: Path,
         "TERM": "xterm",
     })
     env.update(app_extra_env(app_id))
-    add_net_env(env, net_alloc)
     proxy_env(env)
 
     stop = threading.Event()
@@ -4091,7 +3853,6 @@ def main() -> int:
 
     started_ts = time.time()
     reserved_ctids: set[int] = set()
-    reserved_ips: set[str] = set()
 
     def recalc_locked() -> None:
         total = max(1, len(state["apps"]))
@@ -4162,9 +3923,9 @@ def main() -> int:
             running = existed_before and samba_stack_running(int(ctid))
             if running:
                 with DATA_LOCK:
-                    ok_ip, ip_info = assign_static_ip(int(ctid), containers)
-                    log_network(app, int(ctid), ok_ip, ip_info)
-                    containers["samba"] = resolve_entry("samba", int(ctid))
+                    entry = resolve_entry("samba", int(ctid))
+                    log_network(app, int(ctid), entry.get("ip"))
+                    containers["samba"] = entry
                     save_json(CONTAINERS_FILE, containers)
                 ok_v, msg_v = ensure_samba_volume(int(ctid))
                 if not ok_v:
@@ -4186,7 +3947,9 @@ def main() -> int:
                     return
                 with DATA_LOCK:
                     samba_ip = (containers.get("samba") or {}).get("ip") or ""
-                ok_m, msg_m = ensure_host_smb_mount(samba_ip, samba_password())
+                ok_m, msg_m = ensure_host_smb_mount(int(ctid),
+                                                    samba_password(),
+                                                    samba_ip)
                 if not ok_m:
                     log_engine_note("samba", msg_m)
                 suffix = "; compose обновлён" if changed else ""
@@ -4210,34 +3973,31 @@ def main() -> int:
                         bump("failed")
                         return
                     reserved_ctids.add(int(ctid))
-                try:
-                    net_alloc = reserve_static_ip(int(ctid), containers,
-                                                  reserved_ips)
-                except RuntimeError as exc:
-                    update(app, status="failed", message=str(exc),
-                           progress=100, phase="")
-                    bump("failed")
-                    return
             set_current(app, True)
             cb = make_progress(app)
             update(app, status="running", ctid=ctid,
-                   ip=net_alloc["ip"],
                    message="создаём Docker-контейнер…", progress=5,
                    phase="SMB Share")
             ok, message = install_samba(int(ctid), containers, catalog, ref,
-                                        progress_cb=cb, net_alloc=net_alloc)
+                                        progress_cb=cb)
+            if not ok:
+                message = describe_dhcp_failure(app, message)
             if ok and CANCEL.is_set():
                 raise InstallCancelled()
+            if ok and not wait_container_ip(int(ctid), 25):
+                ok = False
+                message = "SMB: контейнер не получил IP по DHCP"
             if ok:
                 with DATA_LOCK:
-                    ok_ip, ip_info = assign_static_ip(int(ctid), containers)
-                    log_network(app, int(ctid), ok_ip, ip_info)
-                    containers["samba"] = resolve_entry("samba", int(ctid))
+                    entry = resolve_entry("samba", int(ctid))
+                    samba_ip = entry.get("ip") or ""
+                    log_network(app, int(ctid), samba_ip)
+                    containers["samba"] = entry
                     save_json(CONTAINERS_FILE, containers)
-                    reserved_ips.discard(net_alloc["ip"])
-                    smb_url = containers["samba"].get("smb")
-                    samba_ip = containers["samba"].get("ip") or ""
-                ok_m, msg_m = ensure_host_smb_mount(samba_ip, samba_password())
+                    smb_url = entry.get("smb")
+                ok_m, msg_m = ensure_host_smb_mount(int(ctid),
+                                                    samba_password(),
+                                                    samba_ip)
                 if not ok_m:
                     log_engine_note("samba", msg_m)
                 bump("ok")
@@ -4248,14 +4008,11 @@ def main() -> int:
                        progress=100, phase="")
             else:
                 if not existed_before:
-                    ok_clean, clean_msg = cleanup_failed_ct(ctid,
-                                                             net_alloc["ip"])
+                    ok_clean, clean_msg = cleanup_failed_ct(ctid)
                     if clean_msg:
                         message += "; " + clean_msg
                     if not ok_clean:
                         log_engine_note("samba", clean_msg)
-                with DATA_LOCK:
-                    reserved_ips.discard(net_alloc["ip"])
                 bump("failed")
                 update(app, status="failed", message=message, progress=100,
                        phase="")
@@ -4335,11 +4092,15 @@ def main() -> int:
             set_current(app, False)
             return
 
-        if ctid and pct_status(int(ctid)) is not None:
+        ct_status = pct_status(int(ctid)) if ctid else None
+        if ctid and ct_status is not None:
             with DATA_LOCK:
-                ok_ip, ip_info = assign_static_ip(int(ctid), containers)
-                log_network(app, int(ctid), ok_ip, ip_info)
-                entry = resolve_entry(app, int(ctid))
+                if ct_status == "running":
+                    entry = resolve_entry(app, int(ctid))
+                    log_network(app, int(ctid), entry.get("ip"))
+                else:
+                    entry = dict(containers.get(app) or {})
+                    entry["ctid"] = int(ctid)
                 containers[app] = entry
                 save_json(CONTAINERS_FILE, containers)
             if app in SHARE_APPS:
@@ -4401,36 +4162,29 @@ def main() -> int:
                     bump("failed")
                     return
                 reserved_ctids.add(int(ctid))
-            try:
-                net_alloc = reserve_static_ip(int(ctid), containers, reserved_ips)
-            except RuntimeError as exc:
-                update(app, status="failed", message=str(exc),
-                       progress=100, phase="")
-                bump("failed")
-                return
-
         set_current(app, True)
         cb = make_progress(app)
         if addon:
             cb(10, "создание базового контейнера")
-            update(app, status="running", ctid=ctid, ip=net_alloc["ip"],
+            update(app, status="running", ctid=ctid,
                    message="создаём базовый контейнер…", progress=10,
                    phase="создание базового контейнера")
             ok, message = run_base_container(app, ctid, res, ref,
-                                             LOG_DIR / f"{app}.log",
-                                             net_alloc=net_alloc)
+                                             LOG_DIR / f"{app}.log")
             if ok:
                 update(app, message="устанавливаем addon…", phase="установка addon")
                 ok, message = run_addon(app, ctid, ref, LOG_DIR / f"{app}.log",
                                         progress_cb=cb)
+            else:
+                message = describe_dhcp_failure(app, message)
         else:
-            update(app, status="running", ctid=ctid, ip=net_alloc["ip"],
+            update(app, status="running", ctid=ctid,
                    message="создаём контейнер…", progress=0, phase="подготовка")
             attempt = 1
             while True:
                 ok, message = run_install(app, ctid, res, ref,
                                           LOG_DIR / f"{app}.log",
-                                          progress_cb=cb, net_alloc=net_alloc)
+                                          progress_cb=cb)
                 if ok or attempt >= INSTALL_RETRY_ATTEMPTS or CANCEL.is_set():
                     break
                 try:
@@ -4438,6 +4192,9 @@ def main() -> int:
                         errors="replace")[-12000:]
                 except OSError:
                     log_tail = ""
+                if dhcp_failure(log_tail + "\n" + message):
+                    message = DHCP_MISSING_MESSAGE
+                    break
                 if not transient_failure(log_tail + "\n" + message):
                     break
                 log_engine_note(
@@ -4445,12 +4202,12 @@ def main() -> int:
                     f"сетевая ошибка установки (попытка {attempt}/"
                     f"{INSTALL_RETRY_ATTEMPTS}), повтор через "
                     f"{INSTALL_RETRY_DELAY} с: {message[:200]}")
-                cleaned, clean_msg = cleanup_failed_ct(ctid, net_alloc["ip"])
+                cleaned, clean_msg = cleanup_failed_ct(ctid)
                 if not cleaned:
                     message += "; " + clean_msg
                     break
                 attempt += 1
-                update(app, status="running", ctid=ctid, ip=net_alloc["ip"],
+                update(app, status="running", ctid=ctid,
                        message="повтор установки после сетевой ошибки "
                                f"({attempt}/{INSTALL_RETRY_ATTEMPTS})…",
                        progress=5, phase="повтор установки")
@@ -4466,14 +4223,16 @@ def main() -> int:
                 message += f"; {msg_st}"
         if ok and CANCEL.is_set():
             raise InstallCancelled()
+        if ok and not wait_container_ip(ctid, 25):
+            ok = False
+            message = ((message + "; ") if message else "") + \
+                "не удалось получить IP по DHCP"
         if ok:
             with DATA_LOCK:
-                ok_ip, ip_info = assign_static_ip(ctid, containers)
-                log_network(app, ctid, ok_ip, ip_info)
                 entry = resolve_entry(app, ctid)
+                log_network(app, ctid, entry.get("ip"))
                 containers[app] = entry
                 save_json(CONTAINERS_FILE, containers)
-                reserved_ips.discard(net_alloc["ip"])
             if app in SHARE_APPS:
                 mount_share(ctid)
                 if app == "qbittorrent":
@@ -4495,13 +4254,11 @@ def main() -> int:
                    port=service_port(app, entry), message=message,
                    progress=100, phase="")
         else:
-            ok_clean, clean_msg = cleanup_failed_ct(ctid, net_alloc["ip"])
+            ok_clean, clean_msg = cleanup_failed_ct(ctid)
             if clean_msg:
                 message += "; " + clean_msg
             if not ok_clean:
                 log_engine_note(app, clean_msg)
-            with DATA_LOCK:
-                reserved_ips.discard(net_alloc["ip"])
             bump("failed")
             update(app, status="failed", message=message, progress=100, phase="")
         set_current(app, False)
@@ -4516,16 +4273,11 @@ def main() -> int:
                              if a.get("id") == app), {})
             if not known:
                 ctid_bad = item.get("ctid")
-                ip_bad = item.get("ip")
                 if ctid_bad:
-                    # cleanup_failed_ct также убирает orphan-LV и ARP-запись.
-                    _, clean_msg = cleanup_failed_ct(int(ctid_bad), ip_bad)
+                    # cleanup_failed_ct также убирает orphan-LV.
+                    _, clean_msg = cleanup_failed_ct(int(ctid_bad))
                     if clean_msg:
                         clean_note = "; " + clean_msg
-                if ip_bad:
-                    with DATA_LOCK:
-                        reserved_ips.discard(ip_bad)
-                    clear_neighbor(ip_bad)
                 vmid_bad = item.get("vmid")
                 if vmid_bad and qm_status(int(vmid_bad)) is not None:
                     _, clean_msg = cleanup_failed_vm(int(vmid_bad))

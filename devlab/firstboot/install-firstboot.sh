@@ -165,10 +165,6 @@ if [[ ! -f /etc/samohosting_installer/presets.url ]]; then
     >/etc/samohosting_installer/presets.url
 fi
 
-# База пула статических адресов для контейнеров (из build.toml [stack].ip_base).
-if [[ ! -f /etc/samohosting_installer/ip.base ]]; then
-  printf '%s\n' "@IP_BASE@" >/etc/samohosting_installer/ip.base
-fi
 if [[ ! -f /etc/samohosting_installer/domain ]]; then
   printf '%s\n' "@DOMAIN@" >/etc/samohosting_installer/domain
 fi

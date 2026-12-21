@@ -71,10 +71,14 @@ Community Helper Scripts, рекомендованный пресет, пров�
   (подстановка — `devlab/wizard_dist.py`, `dist/install-engine.py`). Движок создаёт
   `/usr/local/community-scripts/diagnostics` (`DIAGNOSTICS=no`) и кладёт в `PATH` заглушку
   `whiptail`, чтобы helper-скрипты не вставали на интерактивных whiptail-окнах.
-- **IPAM**: пул `.200–.250` (последний октет от `[stack].ip_base`, по умолчанию `200`),
-  подсеть берётся из фактической сети хоста; исчерпание пула падает на этапе review, а не в середине.
-  Явный `/etc/samohosting_installer/ip.pool` (или `SELFHOST_IP_POOL`) может задать список/диапазоны
-  вне `.200–.250` (2..254), если штатный пул занят в сети.
+- **IPAM**: IP-адреса контейнеров выдаёт DHCP-сервер сети в момент создания CT.
+  Движок передаёт upstream-хелперам `var_net=dhcp` (без `var_gateway`/`var_ns`), после
+  создания читает фактический IPv4 из CT (`hostname -I` / `ip -4 addr show eth0`) и
+  пишет его в `containers.json` и `logs/network.log`; статических пулов, ping/ARP-проверок
+  и файлов `ip.base`/`ip.pool` нет. Если DHCP не выдал адрес, CT удаляется и установка
+  падает с понятной ошибкой. Для смены аренды: `sync_containers`/`resolve_entry` обновляют
+  IP запущенных CT, host-скрипт CIFS-монта заново берёт IP Samba-CT из контейнера.
+  Для постоянных ссылок после перезагрузки рекомендуются DHCP-резервации по MAC CT.
   Хост при автоустановке получает адрес по DHCP (`network.mode = "dhcp"`), IP/MAC в ISO не вшиваются;
   лабораторный MAC VM живёт только в `devlab/config.sh`, IP ищется `devlab/find-lab-ip.py`.
 - **Порядок**: волны из `after`/`requires`, параллелизм по умолчанию 2. Дашборд создаётся первым,
