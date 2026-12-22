@@ -2,7 +2,7 @@
 
 
 
-# Proxmox Selfhosting Edition ISO v2
+# Proxmox Samohosting Edition ISO v2
 
 Загрузочный образ, который превращает голый x86-64 сервер в готовый домашний
 сервер Proxmox VE за один заход: unattended-установка Proxmox VE, консольный
